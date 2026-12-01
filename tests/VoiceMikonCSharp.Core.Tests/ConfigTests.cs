@@ -175,10 +175,23 @@ public class ConfigTests
     public void 读不到配置文件时回退默认值不崩()
     {
         string dir = TempDir();
+        string? prevConfig = Environment.GetEnvironmentVariable("VOICE_MIKON_CONFIG");
         try
         {
             string path = Path.Combine(dir, "broken.json");
             File.WriteAllText(path, "{ 这不是 json");
+
+            // ⚠ 必须把 VOICE_MIKON_CONFIG 指到一个**不存在**的路径。
+            //
+            // Config.Load(path) 的候选是 [显式 path, Paths.ConfigPath]：
+            // 显式路径读坏了会**继续试下一个候选**，而 Paths.ConfigPath 默认是
+            // 用户真实的 data/config.json —— 于是这台机器上读到的是用户的配置
+            // （backend=minimax），断言"回退默认值"就挂了。
+            //
+            // 这不是"回退行为"的问题，是**测试没有隔离环境**的问题：
+            // 测试的结果不该取决于用户当天在配置里写了什么。
+            Environment.SetEnvironmentVariable(
+                "VOICE_MIKON_CONFIG", Path.Combine(dir, "no-such-config.json"));
 
             Config cfg = Config.Load(path);
 
@@ -187,6 +200,7 @@ public class ConfigTests
         }
         finally
         {
+            Environment.SetEnvironmentVariable("VOICE_MIKON_CONFIG", prevConfig);
             Directory.Delete(dir, recursive: true);
         }
     }

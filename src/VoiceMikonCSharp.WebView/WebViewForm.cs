@@ -122,6 +122,56 @@ public abstract class WebViewForm : Form
     /// <param name="message">消息（方法名 + 参数）。</param>
     protected abstract void OnBridgeMessageCore(BridgeMessage message);
 
+    /// <summary>
+    /// 给分层窗口上传"近乎全透明"的 surface（透明窗口才需要）。
+    ///
+    /// <para>⚠ <b>为什么必须有它</b>：Windows 对 layered 窗口是**逐像素**看
+    /// surface 的 alpha 决定命中的。挂了 <c>WS_EX_LAYERED</c> 但不传 surface →
+    /// surface 处处 alpha=0 → 系统认为整窗都透明 → 连 WebView2 画出来的那颗球
+    /// 也一起算成透明 → <b>鼠标点不中、拖不动</b>（只能靠热键操作）。</para>
+    ///
+    /// <para>⚠ <b>调用时机很要紧</b>：必须在<b>显示之前</b>传。
+    /// 传得太早（WebView2 还没画东西）→ surface 是纯黑铺满，而合成层没有被
+    /// 正确裁剪 → 屏幕上一圈黑边；传得太晚（已经显示）→ 同理。
+    /// 照 Python 版（<c>host/capsule.py</c> 的 <c>_show</c>）的做法：
+    /// <b>每次显示前传一次</b>。</para>
+    ///
+    /// <para>⚠ <b>重传会吞掉 WebView2 的画面</b>（DWM 按新 surface 重新裁剪子窗口，
+    /// 而 WebView2 不会主动重绘）→ 所以只在显示前传，别的一律不碰。</para>
+    /// </summary>
+    protected void EnsureTransparentSurface()
+    {
+        if (!_transparent)
+        {
+            return;
+        }
+
+        IntPtr hwnd = Handle;
+        if (hwnd == IntPtr.Zero)
+        {
+            return;
+        }
+
+        try
+        {
+            // 两步的顺序不能反：先把 WS_EX_LAYERED 挂上，再传 surface。
+            int ex = NativeMethods.GetWindowExStyle(hwnd);
+            if ((ex & NativeMethods.WS_EX_LAYERED) == 0)
+            {
+                NativeMethods.AddWindowExStyle(hwnd, NativeMethods.WS_EX_LAYERED);
+            }
+
+            if (!LayeredSurface.Upload(hwnd))
+            {
+                _log.Warning("上传分层窗口 surface 失败 —— 鼠标可能点不到这个窗口");
+            }
+        }
+        catch (Exception ex)
+        {
+            _log.Warning($"上传分层窗口 surface 失败: {ex.Message}");
+        }
+    }
+
     /// <inheritdoc />
     protected override void OnHandleCreated(EventArgs e)
     {

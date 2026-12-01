@@ -1,9 +1,8 @@
-using System;
 using VoiceMikonCSharp.Shell;
-using VoiceMikonCSharp.Ui;
+using VoiceMikonCSharp.WebView;
 using Xunit;
 
-namespace VoiceMikonCSharp.Ui.Tests;
+namespace VoiceMikonCSharp.WebView.Tests;
 
 /// <summary>
 /// 摆位计算的单元测试。
@@ -11,6 +10,10 @@ namespace VoiceMikonCSharp.Ui.Tests;
 /// <para>对着 voice-mikon/src/voice_mikon/host/placement.py 的函数与常量写 ——
 /// 用例里的期望值都是**按 Python 的公式手算出来的**，
 /// 目的是保证 C# 版与 Python 版的输出**逐位相同**（位置记忆的编码格式要兼容）。</para>
+///
+/// <para>⚠ 这套断言原在 <c>VoiceMikonCSharp.Ui.Tests</c>（Avalonia 版 UI 层）。
+/// Avalonia 版删掉后平移到这里：<c>Placement</c> 是**纯计算**，与 UI 框架无关，
+/// WebView2 版有一份逐字相同的实现（只是命名空间不同）。</para>
 /// </summary>
 public class PlacementTests
 {

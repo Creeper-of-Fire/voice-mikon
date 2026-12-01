@@ -6,18 +6,20 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <LangVersion>latest</LangVersion>
     <RootNamespace>VoiceMikonCSharp.Shell</RootNamespace>
-    <!-- AOT 友好：默认编译期绑定，避免运行时反射查控件 -->
-    <AvaloniaUseCompiledBindingsByDefault>true</AvaloniaUseCompiledBindingsByDefault>
   </PropertyGroup>
 
-  <ItemGroup>
-    <!--
-      版本用 11.* 浮动。验证壳实际解析到 11.3.23（见 archive/docs/feasibility.md）。
-      浮动版本会随 NuGet 漂移，正式发布前应锁定具体版本。
-    -->
-    <PackageReference Include="Avalonia" Version="11.*" />
-    <PackageReference Include="Avalonia.Desktop" Version="11.*" />
-    <PackageReference Include="Avalonia.Themes.Fluent" Version="11.*" />
-  </ItemGroup>
+  <!--
+    ⚠ 这里**不再引用 Avalonia**。
+
+    Shell 曾经是 Avalonia 的窗口层（OverlayWindow / OverlayTheme / AppShutdown），
+    那三个文件已经删掉了 —— UI 层换成 WebView2 之后，窗口全是 WinForms 壳
+    （VoiceMikonCSharp.WebView），Avalonia 一个类型都用不上。
+
+    留着包引用的话，发布产物里会带进 ~6 MB 的 Avalonia / SkiaSharp DLL
+    （见 runtime\csharp 的发布目录），白白占地方，还让人以为这项目还在用 Avalonia。
+
+    窗口层与 Win32 P/Invoke 的规矩不变：
+    NativeMethods.cs 是**唯一**放 P/Invoke 的地方（App 项目里的 AttachConsole 除外）。
+  -->
 
 </Project>

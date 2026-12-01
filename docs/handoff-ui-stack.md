@@ -388,7 +388,47 @@ C# 版只抄了"挂 `WS_EX_LAYERED`"，**漏了传 surface**。
 **验证方式**（别只靠肉眼）：用 `WindowFromPoint` 扫一遍窗口区域，
 看每个点命中的是不是本进程 —— 命中图应该正好是"球 + 胶囊"两块形状，其余穿透。
 
-#### 一之二、exe 图标缺失（桌面快捷方式改不了图标）
+#### 二、托盘图标的两个交互 bug（悬停弹菜单 / 菜单不消失）
+
+**症状一**：鼠标**碰到**托盘图标就弹菜单（应该右键才弹）。
+
+**根因**：`uCallbackMessage` 被设成了 `WM_RBUTTONUP`（0x0205）。
+Shell 把托盘区域的**各种**鼠标交互（移动 / 按下 / 抬起 / 双击）都用这个 ID 发过来，
+**具体事件放在 lParam 里**。于是悬停（lParam = `WM_MOUSEMOVE`）也命中了那个 case，
+而 case 里是**无条件** `ShowContextMenu()`。
+
+顺带发现：`case WM_LBUTTONDBLCLK` **永远走不到**（Shell 发的是 `uCallbackMessage`）→ 双击默认动作也是坏的。
+
+**修法**：自定义 callback message（`WM_APP + 4`）+ 按 lParam 分发：
+
+| lParam 里的事件 | 动作 |
+|---|---|
+| `WM_RBUTTONUP` / `WM_CONTEXTMENU` | 弹菜单 |
+| `WM_LBUTTONUP` / `WM_LBUTTONDBLCLK` | 默认项（开始 / 停止录音） |
+| `WM_MOUSEMOVE`（悬停）等 | **什么都不做** |
+
+**症状二**：菜单弹出后**失去焦点也不消失**，一直挂在屏幕上。
+
+**根因**：Win32 的规矩是 **`TrackPopupMenu` 弹出的菜单，只有在调用它的窗口当时是前台窗口时，
+用户点别处才会自动关掉它**。托盘窗口是后台的、从来不是前台 → Windows 没理由关菜单。
+
+**修法**（两步，缺一不可）：
+1. 弹之前 `SetForegroundWindow`（后台线程直接调会被「前台锁」拒绝 → 先 `AttachThreadInput`
+   挂上前台线程的输入队列，**成对解绑**）
+2. 弹之后 `PostMessage(WM_NULL)` 解掉菜单持有的前台锁（否则下次弹不动）
+
+> **权威依据**：Python 版用的 pystray 就是这么做的 —— 它的源码注释原话：
+> `# TrackPopupMenuEx does not behave unless our systray window is the foreground window`
+> （见 `.venv\Lib\site-packages\pystray\_win32.py`，里面还有 `uCallbackMessage=WM_NOTIFY`
+> + 按 lParam 分发的完整实现。）
+>
+> ⚠ **"用库"不等于"不踩坑"**：pystray 这个库**本身就是手写 Win32**。
+> 这两个 bug 是 **Win32 API 层面的用法问题**，不是"少了某个库"。
+> 换库只是换成"踩过坑的库不踩"，代价见 `Shell/TrayIcon.cs` 的类注释
+> （那里列了 C# 生态里所有主流托盘库，以及为什么它们都不合适）。
+
+
+#### 三、exe 图标缺失（桌面快捷方式改不了图标）
 
 **症状**：桌面快捷方式的「更改图标」报"该文件不包含图标"。
 
@@ -412,7 +452,7 @@ SDK 把 `.ico` 特殊处理了，声明成 `None` 或 `Content` 都不走。
 > PowerShell 会把二进制当文本处理，文件直接损坏（实测写出来 0 字节）。
 > 用 `git cat-file blob` 配 `Process` 的**原始字节流**重定向。
 
-#### 二、托盘图标认不出是麦克风
+#### 四、托盘图标认不出是麦克风
 
 **症状**：托盘图标只有"麦克风头 + 一根竖线"，U 形支架的弧**完全没画出来**。
 
@@ -427,7 +467,7 @@ SDK 把 `.ico` 特殊处理了，声明成 `None` 或 `Content` 都不走。
 最终与 Python 版逐像素对比 **IoU = 0.968**（剩余差异是抗锯齿边缘，
 16×16 托盘尺寸下看不出来）。
 
-#### 三、面板位置记不住 / 每次打开都跑偏
+#### 五、面板位置记不住 / 每次打开都跑偏
 
 **症状**：设置面板的位置"没保存" —— 每次打开都在别的地方。
 

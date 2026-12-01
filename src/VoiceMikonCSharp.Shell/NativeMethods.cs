@@ -55,6 +55,14 @@ public static class NativeMethods
     /// <summary>WM_LBUTTONUP (0x202)：鼠标左键抬起。</summary>
     public const uint WM_LBUTTONUP = 0x0202;
 
+    /// <summary>
+    /// WM_MOUSEMOVE (0x200)：鼠标移动。
+    ///
+    /// <para>托盘图标上"鼠标碰到就弹菜单"的那个事件 —— Shell 会用
+    /// <c>uCallbackMessage</c> 把它送过来，事件 ID 放在 lParam 里。</para>
+    /// </summary>
+    public const uint WM_MOUSEMOVE = 0x0200;
+
     /// <summary>WM_HOTKEY (0x312)：RegisterHotKey 注册的全局热键被按下时投递到目标窗口。</summary>
     public const uint WM_HOTKEY = 0x0312;
 

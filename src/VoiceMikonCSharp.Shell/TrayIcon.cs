@@ -51,21 +51,33 @@ public sealed record TrayMenuEntry(string Label, string Key, bool IsSeparator = 
 /// <para><b>为什么不用现成的托盘库</b>（这问题被问过两次，结论记在这儿）：
 /// <list type="bullet">
 /// <item><b>WinForms 内置的 <c>NotifyIcon</c></b>：内部是
-///   <c>Shell_NotifyIcon</c> + <c>ContextMenuStrip</c>（WinForms <b>自绘</b>菜单，
-///   不是原生外观），而且必须在 UI 线程上用。本项目的托盘是
+///   <c>Shell_NotifyIcon</c> + <c>ContextMenuStrip</c>，而且必须在**有 WinForms
+///   消息泵的线程**上用。本项目的托盘是
 ///   <b>独立线程 + message-only 窗口</b>（设计要求：托盘不依赖任何窗口）——
-///   换过去要重构线程模型，还换不回原生菜单外观。</item>
+///   换过去要重构线程模型，让托盘线程去跑 WinForms 的消息循环。</item>
 /// <item><b>第三方库</b>：C# 生态里**确实有**不少成熟的托盘库 ——
 ///   <list type="bullet">
 ///   <item><c>H.NotifyIcon</c>（216 万下载）、<c>TrayIcon</c>（nullsoftware，4.4 万）、
 ///         <c>NativeTray</c>：<b>WPF</b> 的 —— 本项目是 WinForms + WebView2，不搭。</item>
-///   <item><c>PeanutButter.TrayIcon</c>（101 万）：WinForms 的，菜单是 ContextMenuStrip
-///         （自绘外观，与 Python 版的原生菜单不一致）。</item>
+///   <item><c>PeanutButter.TrayIcon</c>（101 万）：WinForms 的，同样要在 WinForms
+///         消息泵线程上用。</item>
 ///   <item><c>citelao.SystrayIcon</c>（1.6 千，<b>纯 Win32</b>、原生菜单、AOT 兼容）：
 ///         最对口，但要带 Rust DLL 依赖，下载量也不是主流量级。</item>
 ///   <item><c>SimpleTrayIcon</c> / <c>DotTray</c>：纯 Win32，但下载量都在几千级别。</item>
 ///   </list></item>
 /// </list></para>
+///
+/// <para><b>为什么还是自己写</b>（托盘菜单的外观**不在**考量里 ——
+/// 用户明确说过托盘菜单想长什么样都可以）：<b>换库省不掉最麻烦的那部分。</b>
+/// 库管的是"把一个 HICON 放进托盘 + 弹出菜单"，但**不管这个图标怎么画** ——
+/// 而本项目的托盘图标是**按状态现画**的（GDI 画麦克风，idle 灰 / recording 红 /
+/// processing 黄，见 <see cref="CreateTrayIcon"/>），
+/// 这 300 行是换任何库都省不掉的，而且它已经跟 Python 版逐像素对齐（IoU 0.968）。</para>
+///
+/// <para>换来的代价：Shell 层要引入 WinForms 依赖（现在它是纯 net10.0、零 UI 框架），
+/// 托盘线程要改跑 WinForms 消息循环（现在是一条干净的 message-only 窗口 + 自己的循环）。
+/// 而菜单那部分（悬停弹菜单 / 菜单失去焦点不消失）**已经修好了** ——
+/// 做法见下面，还有权威依据。</para>
 ///
 /// <para><b>更要紧的一点：换库并不能自动免疫这类 bug。</b>
 /// 本项目踩的两个坑（悬停弹菜单 / 菜单失去焦点不消失）都是

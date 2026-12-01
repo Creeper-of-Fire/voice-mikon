@@ -16,5 +16,15 @@ TestResults/
 ## 配置 / 日志 / 录音留存 / WebView 数据都是本机状态，不该进版本库
 data/
 
+## 发布产物（runtime\csharp 是 C# 版的 publish 输出，17 MB，不进版本库）
+runtime/
+
+## master 分支的东西（Python 版 + Rust launcher），不属于 csharp 分支
+## 见 docs/handoff-ui-stack.md §0：这些在 csharp 分支下显示为未跟踪，**不要提交**
+launcher/
+scripts/
+src/voice_mikon/
+companions/qr_scanner/
+
 ## IDE 配置
 .idea/

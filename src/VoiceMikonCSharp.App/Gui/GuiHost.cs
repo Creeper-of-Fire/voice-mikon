@@ -1,5 +1,6 @@
 using System;
 using System.Diagnostics;
+using System.IO;
 using System.Linq;
 using VoiceMikonCSharp.Core;
 using VoiceMikonCSharp.Core.Presentation;
@@ -33,6 +34,14 @@ namespace VoiceMikonCSharp.App.Gui;
 public sealed class GuiHost : IDisposable
 {
     private static readonly Logger _log = Log.GetLogger("gui.host");
+
+    /// <summary>
+    /// 托盘表情图标的资源目录（相对程序目录）。
+    ///
+    /// <para>build 时由 App.csproj 的 <c>CopyTrayIcons</c> 目标拷到输出 / 发布目录。
+    /// 路径跟着程序走 —— 换机器、换目录都不会丢（portable 约定，见仓库根 AGENTS.md）。</para>
+    /// </summary>
+    private static string TrayIconDirectory => Path.Combine(AppContext.BaseDirectory, "tray");
 
     private readonly AppHost _host;
     private readonly CapsuleBinder _binder;
@@ -103,6 +112,10 @@ public sealed class GuiHost : IDisposable
 
         var binder = new CapsuleBinder(host.Presenter, window);
         var tray = new TrayIcon();
+
+        // 托盘表情图标：Resources\tray\ 下的 tray-<状态>.ico。
+        // 找不到就回落 TrayIcon 内部的 GDI 麦克风画法（不会让托盘空着）。
+        tray.SetIconDirectory(TrayIconDirectory);
 
         var gui = new GuiHost(host, window, binder, config, tray);
         gui._restartArgs = restartArgs ?? Array.Empty<string>();
@@ -211,30 +224,35 @@ public sealed class GuiHost : IDisposable
             return;
         }
 
-        // 图标颜色跟着状态走（照 Python 的 on_core_state 映射）。
+        // 托盘图标跟着状态走（表情图：待机倾听 / 录音张嘴 / 识别思考 / 启动惊讶）。
+        //
+        // ⚠ 以前 processing 和 starting 都映射到 Warn（Python 版只有三色，
+        // 灰/黄/红，processing 与 warn 同色所以合并了）。现在有独立表情图了，
+        // 两者分开 —— 识别中（思考）和启动中（惊讶）本来就该看得出来不一样。
         _host.Controller.StateChanged += (_, state) =>
         {
-            TrayIconState iconState = state.State switch
-            {
-                AppStates.Recording => TrayIconState.Recording,
-                AppStates.Processing => TrayIconState.Warn,
-                AppStates.Starting => TrayIconState.Warn,
-                _ => TrayIconState.Idle,
-            };
-
-            _tray.SetState(iconState);
+            _tray.SetState(ToTrayIconState(state.State));
         };
 
         // 起手先把当前状态落上去（托盘起来时 controller 可能已经在某个状态了）。
         AppState snapshot = _host.Controller.StateSnapshot;
-        _tray.SetState(snapshot.State switch
-        {
-            AppStates.Recording => TrayIconState.Recording,
-            AppStates.Processing => TrayIconState.Warn,
-            AppStates.Starting => TrayIconState.Warn,
-            _ => TrayIconState.Idle,
-        });
+        _tray.SetState(ToTrayIconState(snapshot.State));
     }
+
+    /// <summary>
+    /// 应用状态 → 托盘图标状态。
+    ///
+    /// <para>processing 单独成档（识别中的"思考"表情），不再跟 starting 合并。</para>
+    /// </summary>
+    /// <param name="appState">应用状态（见 <see cref="AppStates"/>）。</param>
+    /// <returns>托盘图标状态。</returns>
+    private static TrayIconState ToTrayIconState(string appState) => appState switch
+    {
+        AppStates.Recording => TrayIconState.Recording,
+        AppStates.Processing => TrayIconState.Processing,
+        AppStates.Starting => TrayIconState.Warn,
+        _ => TrayIconState.Idle,
+    };
 
     /// <summary>托盘菜单被选中。</summary>
     private void OnTrayMenuItem(string key)

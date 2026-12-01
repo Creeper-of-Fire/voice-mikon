@@ -1072,6 +1072,17 @@ public static class NativeMethods
     public const int SM_CYSCREEN = 1;
 
     /// <summary>
+    /// SM_CXSMICON (49)：小图标的边长（像素）。
+    ///
+    /// <para>托盘图标就按这个尺寸取：DPI aware 进程里它已经是缩放后的值
+    /// （100% → 16，150% → 24，200% → 32），不用自己算缩放比。</para>
+    /// </summary>
+    public const int SM_CXSMICON = 49;
+
+    /// <summary>MONITOR_DEFAULTTONEAREST (2)：<c>MonitorFromWindow</c> 取最近的显示器。</summary>
+    public const uint MONITOR_DEFAULTTONEAREST = 2;
+
+    /// <summary>
     /// 取系统度量（像素）。
     ///
     /// <para>⚠ DPI aware 进程里返回的是**物理像素**（主显示器的大小）。</para>
@@ -1330,9 +1341,95 @@ public static class NativeMethods
     [DllImport("user32.dll", SetLastError = true)]
     public static extern IntPtr CreateIconIndirect(ref ICONINFO piconinfo);
 
-    /// <summary>销毁图标（<c>CreateIconIndirect</c> 造出来的必须销毁）。</summary>
+    /// <summary>销毁图标（<c>CreateIconIndirect</c> / <c>LoadImage</c> 造出来的必须销毁）。</summary>
     [DllImport("user32.dll", SetLastError = true)]
     public static extern bool DestroyIcon(IntPtr hIcon);
+
+    #endregion
+
+    #region 从文件加载图标
+
+    /// <summary>IMAGE_ICON (1)：<c>LoadImage</c> 加载"图标"（不是位图）。</summary>
+    public const uint IMAGE_ICON = 1;
+
+    /// <summary>LR_LOADFROMFILE (0x10)：<c>LoadImage</c> 从磁盘文件加载（此时 <c>hinst</c> 传 0）。</summary>
+    public const uint LR_LOADFROMFILE = 0x00000010;
+
+    /// <summary>LR_DEFAULTSIZE (0x40)：用系统默认尺寸（图标取 <c>SM_CXICON</c>）。</summary>
+    public const uint LR_DEFAULTSIZE = 0x00000040;
+
+    /// <summary>
+    /// 从文件加载图标（<c>.ico</c>）。
+    ///
+    /// <para>⚠ 用它而不是 System.Drawing：Shell 项目是 <c>net10.0</c>（不是
+    /// <c>-windows</c>），引 System.Drawing 会破坏依赖方向；而 Win32 这条路
+    /// 原生支持多尺寸 ico（自己挑最合适的那一档），还不用管 PNG 解码。</para>
+    ///
+    /// <para>⚠ 返回的句柄归调用方，**必须**用 <c>DestroyIcon</c> 销毁。</para>
+    /// </summary>
+    /// <param name="hinst">文件加载时传 <see cref="IntPtr.Zero"/>。</param>
+    /// <param name="lpszName">图标文件的完整路径。</param>
+    /// <param name="uType">取 <see cref="IMAGE_ICON"/>。</param>
+    /// <param name="cxDesired">期望宽度（像素）。</param>
+    /// <param name="cyDesired">期望高度（像素）。</param>
+    /// <param name="fuLoad">取 <see cref="LR_LOADFROMFILE"/>（可加 <see cref="LR_DEFAULTSIZE"/>）。</param>
+    /// <returns>图标句柄；失败返回 <see cref="IntPtr.Zero"/>。</returns>
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    public static extern IntPtr LoadImage(
+        IntPtr hinst,
+        string lpszName,
+        uint uType,
+        int cxDesired,
+        int cyDesired,
+        uint fuLoad);
+
+    /// <summary>按类名找窗口（找不到返回 0）。</summary>
+    /// <param name="lpClassName">窗口类名，如 <c>Shell_TrayWnd</c>。</param>
+    /// <param name="lpWindowName">窗口标题（可为 null）。</param>
+    /// <returns>窗口句柄；找不到返回 <see cref="IntPtr.Zero"/>。</returns>
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    public static extern IntPtr FindWindow(string? lpClassName, string? lpWindowName);
+    /// <summary>取窗口所在显示器句柄。</summary>
+    /// <param name="hwnd">窗口句柄。</param>
+    /// <param name="dwFlags">取最近的显示器用 <see cref="MONITOR_DEFAULTTONEAREST"/>。</param>
+    /// <returns>显示器句柄；失败返回 0。</returns>
+    [DllImport("user32.dll")]
+    public static extern IntPtr MonitorFromWindow(IntPtr hwnd, uint dwFlags);
+
+    /// <summary>
+    /// 取某个 DPI 下的系统度量值（Win10 1607+）。
+    ///
+    /// <para>为什么要它而不是 <c>GetSystemMetrics</c>：后者在 DPI aware 进程里
+    /// 返回的是**系统 DPI**（主显示器）的值；托盘图标实际画在**任务栏所在显示器**上，
+    /// 多显示器 DPI 不同时两边不一样。<c>GetSystemMetricsForDpi</c> 能按指定 DPI 算，
+    /// 正好对上任务栏那块屏。</para>
+    /// </summary>
+    /// <param name="nIndex">度量索引（如 <see cref="SM_CXSMICON"/>）。</param>
+    /// <param name="dpi">目标 DPI（96 = 100%）。</param>
+    /// <returns>度量值（像素）。</returns>
+    [DllImport("user32.dll")]
+    public static extern int GetSystemMetricsForDpi(int nIndex, uint dpi);
+
+    /// <summary>WM_TIMER (0x113)：定时器消息。</summary>
+    public const uint WM_TIMER = 0x0113;
+
+    /// <summary>
+    /// 启动定时器（消息会投递给窗口过程）。
+    /// </summary>
+    /// <param name="hWnd">接收 <c>WM_TIMER</c> 的窗口。</param>
+    /// <param name="nIDEvent">定时器 ID。</param>
+    /// <param name="uElapse">间隔（毫秒）。</param>
+    /// <param name="lpTimerFunc">回调（传 0 就走窗口过程）。</param>
+    /// <returns>新定时器的 ID；失败返回 0。</returns>
+    [DllImport("user32.dll", SetLastError = true)]
+    public static extern IntPtr SetTimer(IntPtr hWnd, IntPtr nIDEvent, uint uElapse, IntPtr lpTimerFunc);
+
+    /// <summary>关掉定时器。</summary>
+    /// <param name="hWnd">拥有该定时器的窗口。</param>
+    /// <param name="uIDEvent">定时器 ID。</param>
+    /// <returns>成功返回 true。</returns>
+    [DllImport("user32.dll", SetLastError = true)]
+    public static extern bool KillTimer(IntPtr hWnd, IntPtr uIDEvent);
 
     #endregion
 

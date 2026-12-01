@@ -28,10 +28,15 @@
 | # | 决策 | 状态 |
 |---|---|---|
 | D1 | 主战场切到 `csharp` 分支（master 保持不动，仍是日常在用的那版） | ✅ 已执行 |
-| D2 | **UI 层继续用 WebView2 + 现有 CSS**，不重写胶囊 | ⏳ 待执行 |
-| D3 | **Avalonia 残留整体删除**（`VoiceMikonCSharp.Ui` + demo + 其测试） | ⏳ 待执行 |
+| D2 | **UI 层继续用 WebView2 + 现有 CSS**，不重写胶囊 | ✅ 已执行 |
+| D3 | **Avalonia 残留整体删除**（`VoiceMikonCSharp.Ui` + demo + 其测试 + Shell 里的 Avalonia 包） | ✅ 已执行（2026-12-02） |
 | D4 | WPF **不作为整体 UI 栈**引入；仅在需要原生框选复制时作局部选项 | ⏳ 待定（见 §5） |
-| D5 | 托盘 / 热键 / 命中区 / 透明 / DPI 等 Win32 能力**复用现有 `Shell` 层** | ⏳ 待执行 |
+| D5 | 托盘 / 热键 / 命中区 / 透明 / DPI 等 Win32 能力**复用现有 `Shell` 层** | ✅ 已执行 |
+
+> **2026-12-02 更新**：D2/D3/D5 已全部落地并经真机验证。
+> 本轮同时修掉了三个**真机才发现**的缺陷（详见 §4.5），并把运行产物发布到
+> `runtime\csharp\VoiceMikon.exe`（桌面快捷方式已指向它）。
+> **新的接手人请直接看 §4.5 与 §9**，前面的选型调研（§2 / §3）可以当历史读。
 
 ---
 
@@ -268,45 +273,69 @@ RichTextBox 作为子控件挂载 OK, IsHandleCreated=True
 
 ## 4. 下一步该做什么
 
-### 4.1 第一步：删 Avalonia 残留（低风险，先做）
+### 4.1 第一步：删 Avalonia 残留 ✅ 已完成（2026-12-02）
 
-以下项目**已不被 `App` 引用**（`App.csproj` 只引用 `WebView`），可安全删除：
+删掉的项目（`git rm`，可从历史恢复）：
 
 ```
-src/VoiceMikonCSharp.Ui/            ← Avalonia 自绘（18 文件，PillShape 52KB + CapsuleWindow.axaml.cs 64KB）
+src/VoiceMikonCSharp.Ui/            ← Avalonia 自绘（18 文件）
 src/demos/Capsule.Demo/            ← Avalonia demo
 tests/VoiceMikonCSharp.Ui.Tests/    ← Avalonia headless 测试
+src/VoiceMikonCSharp.Shell/OverlayWindow.cs   ← Avalonia 窗口封装（0 处引用）
+src/VoiceMikonCSharp.Shell/Theme.cs           ← OverlayTheme（Avalonia 刷子动画，0 处引用）
+src/VoiceMikonCSharp.Shell/AppShutdown.cs     ← Avalonia 退出路径（0 处引用）
 ```
 
-同时从 `VoiceMikonCSharp.sln` 移除这三个项目。
+**`Shell` 里的 Avalonia 包引用也摘掉了**（`Avalonia` / `Avalonia.Desktop` / `Avalonia.Themes.Fluent`）。
+它们是 UI 层换 WebView2 之后的遗留 —— 留着会让发布产物白带 **~6 MB** 的
+Avalonia / SkiaSharp DLL（实测发布体积 40.7 MB → **17.5 MB**）。
 
-⚠ **注意**：`VoiceMikonCSharp.Ui.Tests` 里有 12 条 mode → 视觉状态断言，
-`VoiceMikonCSharp.TokenCheck` 检查 `capsule.css` 色值与 palette 是否一致。
-删 Avalonia 时要判断这两块能力是否需要在 WebView 版重建（**倾向重建**：
-`TokenCheck` 校验的是 CSS 与调色板的一致性，这条护栏对 CSS 路线依然有价值）。
+**测试层的重建**（原 `Ui.Tests` 的 35 条断言**全是几何类**，没有 §4.1 原以为的
+"12 条 mode → 视觉状态断言" —— mode 断言其实在 `Core.Tests/PanelPresenterTests.cs`，
+25 处，那部分本来就不在删除范围）：
 
-### 4.2 第二步：实测 csharp + WebView2 的运行指标（决策地基）
+| 原断言 | 处置 | 去处 |
+|---|---|---|
+| `PlacementTests`（19） | **平移**（`Placement` 是纯计算，两版逐字相同） | `WebView.Tests/PlacementTests.cs` |
+| `PanelGeometryTests`（6） | **平移 + 改造**（语义从"绝对逻辑坐标"改成"工作区偏移"） | `WebView.Tests/PanelGeometryTests.cs` |
+| `HitRegionTests`（4） | **作废**（测的是 Avalonia 的 `HitRegionBuilder`；WebView2 版的命中区由前端 `getBoundingClientRect()` 上报） | 换成 `RegionGeometryTests`（12 条） |
+| `DragGeometryTests`（6） | **部分作废**（增量位移换算没了，前端发的是绝对位置） | 换成 `DragSessionTests`（8 条，只留"点 vs 拖"这条共有语义） |
+| `TokenCheck` | **重建**（去掉 Avalonia palette 对照，改成校验 CSS 三处 token 块自洽） | `TokenCheck/Program.cs` |
 
-**在动 UI 之前必须先拿到这些数**，因为它们决定"要不要为了内存换栈"：
+新测试项目：`tests/VoiceMikonCSharp.WebView.Tests`（61 条断言，`net10.0-windows`——
+**TFM 必须跟被测的 WebView 项目一致**，否则 NU1201）。
 
-- [ ] 常驻内存（总工作集 + 私有内存），与 master 的 322.7 MB 对比
-- [ ] 启动时间
-- [ ] 进程数（是否还是 7 个 WebView2 + C# 主进程）
-- [ ] 独占显存
-- [ ] 胶囊实际观感（形状过渡、按钮位置、波形滚动）
+### 4.2 第二步：实测 csharp + WebView2 的运行指标 ✅ 已完成（2026-12-02）
 
-跑法（**必须进项目目录**，`global.json` 的 MTP opt-in 在项目目录才生效）：
+同机同口径对比（master 那个实例从 11/24 就在跑，WebView2 部分 217 MB 与 §2.2 记的 ~210 MB 吻合，
+说明基线可靠；master 主进程的 1420 MB 私有内存含 8 天累积，不宜直接对比）：
 
-```powershell
-cd src\VoiceMikonCSharp.App
-dotnet run
-```
+| 指标 | master（Python） | csharp（C#） | 说明 |
+|---|---|---|---|
+| 进程数 | 8（1 + 7 WebView2） | **7**（1 + 6 WebView2） | csharp 少一个 renderer |
+| 工作集 WS | 375.1 MB | **372.1 MB** | 基本持平 |
+| └ 其中 WebView2 | 217.1 MB | 308.5 MB | **csharp 的 WebView2 反而更大** |
+| 私有内存 | 1420.0 MB | **167.6 MB** | csharp 大幅领先 |
+| └ 主进程 | 1173.1 MB（8 天累积） | **15.3 MB** | |
+| 独占显存 | 20.8 MB | **15.9 MB** | |
+| 启动到空闲 | — | 158 ms | `WaitForInputIdle` |
+| 胶囊观感 | — | ✅ 球真透明、无黑边、按钮位置正确 | PrintWindow 抓图 |
 
-### 4.3 第三步：逐项核对 master 的功能是否已同步
+**结论：换栈省内存这件事不成立。** WebView2 的开销是 Chromium 多进程模型的固有成本
+（两个版本都一样），UI 层已经换成 WebView2 了，这笔账躲不掉。
+真正省下来的是**主进程**（15.3 MB vs 1173 MB，但后者含 8 天累积，不能全算功劳）。
+→ **D4（为内存换栈）失去依据，维持 WebView2 不动。**
+
+### 4.3 第三步：逐项核对 master 的功能是否已同步 ⏳ 未做
 
 **不能用 `git log csharp..master`**（无共同祖先，会列出 master 全部历史）。
 要逐项核对 —— 已确认 `Config.cs` 的字段与 master 的 `config.json` **完全一致**
-（含 `restore_clipboard`、`ui_mode` 四档），说明 schema 已同步。
+（`restore_clipboard`、`ui_mode` 四档等），说明 schema 已同步。
+
+> ⚠ 本轮给 `Config` 加了一个**新字段** `panel_monitor`（见 §4.5 之三）——
+> 这是 C# 版独有的（master 的面板位置记忆没记显示器），所以**两边 config.json 的
+> schema 现在不完全一致**了：master 读不懂 `panel_monitor`（按未知键忽略），
+> C# 版读不懂 master 写的**绝对坐标**格式（见 §4.5 之三的取舍）。
 
 仍需人工核对的是**行为**层面的差异，重点看 master 这几条：
 `等键提示`（多层文案 + 实时提示松开修饰键）、`注入改等松键策略`、
@@ -325,6 +354,85 @@ dotnet run
 若验证不过，备选：**在 WebView2 窗口上叠一个 WinForms `RichTextBox` 子窗口**
 承载识别文字（§3.2 已验证可行，零新增依赖），
 或改用 WPF 独立进程承载文字条（§3.1 已验证）。
+
+### 4.5 本轮（2026-12-02）真机验证才发现的三个缺陷
+
+这三个都是**读代码看不出来、只有真机才会暴露**的问题。写给下一个人的重点：
+
+#### 一、鼠标完全穿透：分层窗口没有 surface
+
+**症状**：胶囊画得好好的，但**鼠标点不到、拖不动**，只能靠热键操作。
+
+**根因**：Windows 对 layered 窗口是**逐像素**看 surface 的 alpha 决定命中的。
+挂了 `WS_EX_LAYERED` 但**不传 surface** → surface 处处 alpha=0 →
+系统认为整窗都透明 → 连 WebView2 画出来的那颗球也一起算成透明。
+
+master 的 `win32/api.py` 里 `upload_transparent_surface` 早就处理了这事，
+C# 版只抄了"挂 `WS_EX_LAYERED`"，**漏了传 surface**。
+
+**修法**（`Shell/LayeredSurface.cs`，新增）：
+上传一张整窗 alpha=1（1/255）的黑色 surface。命中上整窗都算"本窗口"
+（形状交给 `SetWindowRgn` 表达），视觉上 1/255 的黑几乎看不出来。
+
+**两个坑**（都踩过）：
+
+1. ⚠ **`BLENDFUNCTION` 四个参数的位置不能搞反**。
+   正确是 `BLENDFUNCTION(AC_SRC_OVER, 0, 255, AC_SRC_ALPHA)`；
+   把 `AlphaFormat` 写成 255（非法值）→ 系统**忽略源位图的 alpha 通道** →
+   整张 surface 被当成完全不透明 → **窗口变成一块纯黑**（用户原话："黑黢黢的，
+   多出来一个黑色边框"）。这个 bug 让第一次修复看起来"更糟"。
+2. ⚠ **上传时机**：必须在**显示之前**传（照 master 的 `_show()`）。
+   传早了（WebView2 还没画）→ surface 是纯黑铺满，合成层没被正确裁剪 → 黑边。
+   所以调用点放在 `ShowCapsule()` / `ShowOrb()` / 首次区域上报三处，**不在建窗时**。
+
+**验证方式**（别只靠肉眼）：用 `WindowFromPoint` 扫一遍窗口区域，
+看每个点命中的是不是本进程 —— 命中图应该正好是"球 + 胶囊"两块形状，其余穿透。
+
+#### 二、托盘图标认不出是麦克风
+
+**症状**：托盘图标只有"麦克风头 + 一根竖线"，U 形支架的弧**完全没画出来**。
+
+**根因**：GDI 的 `PolyBezier` 把点数组当成若干条**互相独立**的三次曲线，
+**不连接相邻段**。传 8 个点 = 2 条独立曲线，接缝处不补线 →
+实测整条弧**一像素都没画出来**（非零像素数 = 0）。
+
+**修法**：拆成**两次 4 点调用**（接缝落在弧的最底点，两段各自收口）。
+另外 PIL 的 `rounded_rectangle` 是**闭区间**、GDI 的 `RoundRect` 是**排他边界**，
+头的宽高各差一列 —— 用 `CreateRoundRectRgn` + `FillRgn`（只填不描）解决。
+
+最终与 Python 版逐像素对比 **IoU = 0.968**（剩余差异是抗锯齿边缘，
+16×16 托盘尺寸下看不出来）。
+
+#### 三、面板位置记不住 / 每次打开都跑偏
+
+**症状**：设置面板的位置"没保存" —— 每次打开都在别的地方。
+
+**根因**（三个叠加）：
+
+1. **`GeometryProvider` 是构造之后才赋值的** → 构造函数里读它永远是空串 →
+   位置记忆整个失效。**修法：改成构造参数传进去。**
+2. **关窗时不保存** —— 用户拖完直接点关闭，`DragSession` 的"松手才保存"不会触发。
+   **修法：加 `OnFormClosing` 里存一次**（照 master 的 `hide()`）。
+3. **存的是绝对逻辑坐标** —— 本机两块屏缩放不同（主屏 175% / 副屏 150%），
+   同一个绝对坐标换块屏就跑到别处去了。
+   **修法：改成与悬浮球同构 —— 存「相对那块屏工作区的偏移 + 显示器设备名」**
+   （`panel_geometry` + 新增 `panel_monitor`）。
+
+   > ⚠ **取舍**：这让 C# 版的 `panel_geometry` 语义与 master 不同
+   > （master = 绝对逻辑坐标）。master 读 C# 版写的偏移会位置错，
+   > C# 版读 master 写的绝对坐标会位置错。
+   > **这是有意的**：绝对坐标在多缩放屏上本来就没意义，
+   > master 那套是 bug，不该继续兼容。（C# 版是主线，master 保持不动。）
+
+**还修了"打开时闪一下再瞬移"**：摆位原来在"前端就绪"回调里，
+那时窗口**已经显示**了（WinForms 默认位置在屏幕中间）→ 先闪后瞬移。
+**修法：构造函数里建完句柄就摆位**（窗口还没 Show，看不见）。
+
+> ⚠ **DPI 探针的坑**：写探针程序查显示器缩放时，如果探针进程**没声明
+> DPI awareness**，它拿到的缩放是 1.00（虚拟化坐标），
+> 而真实 App（per-monitor-v2）里 `GetDpiForMonitor` **工作正常**（1.75 / 1.50）。
+> 我一度以为 Core 层的 `Monitors` 坏了 —— 其实是探针环境不对。
+> **别拿没声明 DPI awareness 的探针去判断 App 里的 DPI 行为。**
 
 ---
 
@@ -368,6 +476,14 @@ WPF 的能力在 §3.1 已实测确认。但**用它重写胶囊会重蹈 Avalon
    球固定待在窗口底边居中；高度一变（文字条出现/变长）球就会在屏幕上跑位。
 5. **`WS_EX_NOACTIVATE` 的窗口收不到键盘事件** → 不临时放开激活就复制不了文本；
    放开又不立刻关回去，就会把用户正在打的字抢走。
+6. **layered 窗口不传 surface = 鼠标完全穿透**（本轮踩到）：
+   见 §4.5 之一。`WS_EX_LAYERED` 只是"允许"逐像素 alpha，
+   真正决定命中的是 surface 的 alpha —— 不传就等于整窗透明。
+7. **`BLENDFUNCTION` 的 `AlphaFormat` 写错 = 整窗纯黑**（本轮踩到）：
+   见 §4.5 之一。必须是 `AC_SRC_ALPHA`（1），写成 255 会让系统忽略 alpha 通道。
+8. **`PolyBezier` 不连接相邻曲线段**（本轮踩到）：
+   见 §4.5 之二。一次 8 点 = 2 条独立曲线，接缝不补线 → 弧整条画不出来。
+   要画连续的弧就分多次 4 点调用。
 
 ---
 
@@ -375,18 +491,30 @@ WPF 的能力在 §3.1 已实测确认。但**用它重写胶囊会重蹈 Avalon
 
 | 想知道 | 看哪 |
 |---|---|
+| **本轮修掉的三个真机缺陷（鼠标穿透 / 托盘图标 / 面板位置）** | **§4.5** |
+| 运行指标实测（同机对比） | §4.2 |
 | Avalonia 窗口层怎么做的（含自绘根因） | `archive/docs/feasibility.md`、`docs/k4a-ui.md`、`docs/k4b-shell.md` |
 | presenter 契约（UI 层的权威接口） | `docs/core-api.md` |
 | C# 各阶段过程记录 | `docs/k1-core-audio.md` … `docs/k7-qr-scanner.md` |
 | 本仓库规矩（四条原则 + 业务规矩） | `AGENTS.md` |
 | Python master 版的 UI 契约 | `../voice-mikon/AGENTS.md`（另一个分支） |
 | WebView2 桥接契约 | `src/VoiceMikonCSharp.WebView/Static/bridge.js` |
+| 命中区换算（纯计算，可测） | `src/VoiceMikonCSharp.WebView/RegionGeometry.cs` |
+| 分层窗口 surface（鼠标能点的关键） | `src/VoiceMikonCSharp.Shell/LayeredSurface.cs` |
 | 本地推理子进程协议 | `python/asr_server/README.md` |
 
 ---
 
-## 8. 一句话交接
+## 8. 一句话交接（2026-12-02 更新）
 
-> `csharp` 分支的 **Core / Audio / Engines / Shell / WebView 五层已经完整可用**，
-> **`Ui`（Avalonia 自绘）是唯一该删的部分**。
-> 胶囊的 CSS 是资产，别重写；先测 §4.2 的运行指标，再决定要不要动栈。
+> **`csharp` 分支现在是主线，桌面快捷方式已指向它**
+> （`runtime\csharp\VoiceMikon.exe`，发布产物 17.5 MB）。
+> UI 层是 **WebView2 + 原始 CSS**，Avalonia 全部删除（含 `Shell` 里的包引用）。
+> 五层 Core / Audio / Engines / Shell / WebView 都可用，
+> **195 条测试全绿**（2 条跳过）。
+>
+> **别再动 UI 栈**：实测证明换栈省不下内存（§4.2）——
+> WebView2 的开销是 Chromium 的固有成本，两个版本一样躲不掉。
+>
+> 接手先看 **§4.5**（三个只有真机才暴露的坑），
+> 再看 §4.3（master 功能逐项核对，**还没做**）。

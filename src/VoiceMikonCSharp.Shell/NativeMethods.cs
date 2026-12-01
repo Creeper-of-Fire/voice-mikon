@@ -275,6 +275,78 @@ public static class NativeMethods
     public static extern bool SetLayeredWindowAttributes(
         IntPtr hWnd, uint crKey, byte bAlpha, uint dwFlags);
 
+    // ==================== 分层窗口：上传 surface ====================
+
+    /// <summary><c>UpdateLayeredWindow</c> 的混合函数（BLENDFUNCTION）。</summary>
+    [StructLayout(LayoutKind.Sequential)]
+    public struct BLENDFUNCTION
+    {
+        /// <summary>源色操作（<c>AC_SRC_OVER</c>）。</summary>
+        public byte BlendOp;
+
+        /// <summary>源 alpha 混合（<c>AC_SRC_ALPHA</c>）。</summary>
+        public byte BlendFlags;
+
+        /// <summary>恒为 255（保留给未来的成员）。</summary>
+        public byte SourceConstantAlpha;
+
+        /// <summary>恒为 255（保留给未来的成员）。</summary>
+        public byte AlphaFormat;
+    }
+
+    /// <summary>ULW_ALPHA：按源位图的 alpha 通道混合（0x00000002）。</summary>
+    public const uint ULW_ALPHA = 0x00000002;
+
+    /// <summary>AC_SRC_OVER：源色覆盖目标色（0x00）。</summary>
+    public const byte AC_SRC_OVER = 0x00;
+
+    /// <summary>AC_SRC_ALPHA：按源 alpha 混合（0x01）。</summary>
+    public const byte AC_SRC_ALPHA = 0x01;
+
+    /// <summary>
+    /// 更新分层窗口的表面（<c>UpdateLayeredWindow</c>）。
+    ///
+    /// <para>⚠ **分层窗口没有 surface 就没有命中**。
+    /// Windows 对 layered 窗口是**逐像素**看 surface 的 alpha 决定命中的：
+    /// surface 处处 alpha=0 → 系统认为整窗都透明 → 连 WebView2 画出来的那颗球
+    /// 也一起算成透明 → <b>鼠标点不到、拖不动</b>（本项目踩过）。
+    /// 解法：上传一张整窗 alpha=1（1/255）的黑色 surface ——
+    /// 命中上整窗都算"本窗口"（形状交给 <c>SetWindowRgn</c> 表达），
+    /// 视觉上 1/255 的黑几乎看不出来。</para>
+    /// </summary>
+    /// <param name="hWnd">窗口句柄（必须已带 <c>WS_EX_LAYERED</c>）。</param>
+    /// <param name="hdcDst">目标 DC（一般传屏幕 DC）。</param>
+    /// <param name="pptDst">目标位置（屏幕坐标）；传 null 表示不移动窗口。</param>
+    /// <param name="psize">表面尺寸（物理像素）。</param>
+    /// <param name="hdcSrc">源 DC（表面所在的内存 DC）。</param>
+    /// <param name="pptSrc">源位置（表面内的起点）。</param>
+    /// <param name="crKey">色键（<c>ULW_ALPHA</c> 时忽略）。</param>
+    /// <param name="pblend">混合函数。</param>
+    /// <param name="dwFlags"><see cref="ULW_ALPHA"/>。</param>
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool UpdateLayeredWindow(
+        IntPtr hWnd,
+        IntPtr hdcDst,
+        ref POINT pptDst,
+        ref SIZE psize,
+        IntPtr hdcSrc,
+        ref POINT pptSrc,
+        uint crKey,
+        ref BLENDFUNCTION pblend,
+        uint dwFlags);
+
+    /// <summary>尺寸结构（Win32 的 SIZE）。</summary>
+    [StructLayout(LayoutKind.Sequential)]
+    public struct SIZE
+    {
+        /// <summary>宽（物理像素）。</summary>
+        public int cx;
+
+        /// <summary>高（物理像素）。</summary>
+        public int cy;
+    }
+
     /// <summary>DWM 边距（把 DWM 的边框 / 阴影扩展进客户区）。</summary>
     [StructLayout(LayoutKind.Sequential)]
     public struct MARGINS
@@ -319,6 +391,16 @@ public static class NativeMethods
     /// </summary>
     [DllImport("gdi32.dll", SetLastError = true)]
     public static extern IntPtr CreateRoundRectRgn(int left, int top, int right, int bottom, int widthEllipse, int heightEllipse);
+
+    /// <summary>
+    /// 用画刷填充一个区域。
+    ///
+    /// <para>托盘图标的麦克风头用它画（不是 <c>RoundRect</c>）：
+    /// <c>RoundRect</c> 会**用当前画笔描边**，边缘外扩一圈，形状也不是
+    /// PIL 那种"切角"的圆角；区域填充只填不描，形状完全由区域决定。</para>
+    /// </summary>
+    [DllImport("gdi32.dll", SetLastError = true)]
+    public static extern bool FillRgn(IntPtr hdc, IntPtr hRgn, IntPtr hbr);
 
     /// <summary>把区域设置到窗口上：区域之外的像素不再属于窗口，点击会"穿透"到下层窗口。</summary>
     [DllImport("user32.dll", SetLastError = true)]

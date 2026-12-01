@@ -165,6 +165,16 @@ public sealed class GuiHost : IDisposable
         // ---- 托盘 ----
         gui.StartTray();
 
+        // 面板默认**不常驻**（由托盘菜单 / 球菜单打开）；
+        // 配置里显式要求常驻时才启动就显示。
+        // （照 Python 版 __main__.py 的 `if config.panel_visible: panel.show()` ——
+        //   以前 C# 版只把 panel_visible 读进 Config 却从没用过，
+        //   两边行为不一致：配置写着常驻，实际启动时面板不出现。）
+        if (config.PanelVisible)
+        {
+            gui.OpenPanel();
+        }
+
         return gui;
     }
 
@@ -355,14 +365,25 @@ public sealed class GuiHost : IDisposable
             return;
         }
 
-        var window = new PanelWindow(_config.Theme);
+        // ⚠ 上次记住的位置必须**用构造参数传进去**：
+        // 构造函数里就要读它来恢复位置，而属性是构造**之后**才赋值的 ——
+        // 那样读到的永远是空串，面板每次都弹到右下角（位置记忆整个失效）。
+        //
+        // 连显示器设备名一起传：位置存的是「相对那块屏工作区的偏移」，
+        // 还原时得先按设备名找到那块屏（用它的缩放和工作区换算）。
+        var window = new PanelWindow(
+            _config.Theme,
+            _config.PanelGeometry ?? string.Empty,
+            _config.PanelMonitor ?? string.Empty);
         _panel = window;
 
         // ---- 位置记忆（UI 层不直接碰 Config）----
         window.GeometryProvider = () => _config.PanelGeometry ?? string.Empty;
-        window.GeometrySaver = geometry =>
+        window.MonitorProvider = () => _config.PanelMonitor ?? string.Empty;
+        window.GeometrySaver = (geometry, monitor) =>
         {
             _config.PanelGeometry = geometry;
+            _config.PanelMonitor = monitor;
             try
             {
                 _config.Save();

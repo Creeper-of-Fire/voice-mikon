@@ -143,8 +143,24 @@ public sealed class Config : IPanelConfig
     public bool TrailingSpace { get; set; } = true;
 
     // ---- 界面
-    /// <summary>"x,y,w,h"，空 = 用默认位置。</summary>
+    /// <summary>
+    /// 面板位置记忆：<c>"dx,dy,w,h"</c>。
+    ///
+    /// <para><b>dx/dy 是相对所在显示器工作区的逻辑偏移</b>（不是绝对坐标）——
+    /// 与悬浮球的 <c>orb.geometry</c> 同一套约定。
+    /// 绝对坐标在多块缩放率不同的屏上是没意义的：同一个"绝对位置"，
+    /// 换一块缩放率不同的屏就跑到别的地方去了（面板看着像"位置没保存"）。
+    /// 存"相对那块屏工作区的偏移 + 设备名"，换屏换缩放都能还原到同一个相对位置。</para>
+    /// </summary>
     public string PanelGeometry { get; set; } = string.Empty;
+
+    /// <summary>
+    /// 记住面板位置时它所在的那块显示器（设备名，如 <c>\\.\DISPLAY2</c>）。
+    ///
+    /// <para>和 <see cref="OrbConfig.Monitor"/> 一个用途：还原位置时先按设备名
+    /// 找到那块屏，再用它的缩放和工作区把偏移还原成绝对坐标。</para>
+    /// </summary>
+    public string PanelMonitor { get; set; } = string.Empty;
 
     /// <summary>面板启动时是否显示（默认不常驻，托盘打开）。</summary>
     public bool PanelVisible { get; set; }
@@ -248,6 +264,7 @@ public sealed class Config : IPanelConfig
             ["restore_clipboard"] = RestoreClipboard,
             ["trailing_space"] = TrailingSpace,
             ["panel_geometry"] = PanelGeometry,
+            ["panel_monitor"] = PanelMonitor,
             ["panel_visible"] = PanelVisible,
             ["show_tray"] = ShowTray,
             ["theme"] = Theme,
@@ -296,6 +313,7 @@ public sealed class Config : IPanelConfig
                 case "restore_clipboard": cfg.RestoreClipboard = ReadBool(kv.Value, kv.Key) ?? cfg.RestoreClipboard; break;
                 case "trailing_space": cfg.TrailingSpace = ReadBool(kv.Value, kv.Key) ?? cfg.TrailingSpace; break;
                 case "panel_geometry": cfg.PanelGeometry = ReadString(kv.Value, kv.Key) ?? cfg.PanelGeometry; break;
+                case "panel_monitor": cfg.PanelMonitor = ReadString(kv.Value, kv.Key) ?? cfg.PanelMonitor; break;
                 case "panel_visible": cfg.PanelVisible = ReadBool(kv.Value, kv.Key) ?? cfg.PanelVisible; break;
                 case "show_tray": cfg.ShowTray = ReadBool(kv.Value, kv.Key) ?? cfg.ShowTray; break;
                 case "theme": cfg.Theme = ReadString(kv.Value, kv.Key) ?? cfg.Theme; break;
@@ -339,6 +357,7 @@ public sealed class Config : IPanelConfig
                 case "restore_clipboard": RestoreClipboard = ReadBool(kv.Value, kv.Key) ?? RestoreClipboard; break;
                 case "trailing_space": TrailingSpace = ReadBool(kv.Value, kv.Key) ?? TrailingSpace; break;
                 case "panel_geometry": PanelGeometry = ReadString(kv.Value, kv.Key) ?? PanelGeometry; break;
+                case "panel_monitor": PanelMonitor = ReadString(kv.Value, kv.Key) ?? PanelMonitor; break;
                 case "panel_visible": PanelVisible = ReadBool(kv.Value, kv.Key) ?? PanelVisible; break;
                 case "show_tray": ShowTray = ReadBool(kv.Value, kv.Key) ?? ShowTray; break;
                 case "theme": Theme = ReadString(kv.Value, kv.Key) ?? Theme; break;

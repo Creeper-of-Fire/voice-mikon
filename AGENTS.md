@@ -125,9 +125,14 @@ VoiceMikonCSharp.Engines    ← 不引用本仓库任何项目（引擎层的输
 VoiceMikonCSharp.Shell      ← 不引用本仓库任何项目（窗口层 + 全部 Win32 P/Invoke）
 VoiceMikonCSharp.Core       → Shell + Engines
 VoiceMikonCSharp.Audio      → Core
-VoiceMikonCSharp.Ui         → Core + Shell
-VoiceMikonCSharp.App        → Core + Audio + Engines + Shell + Ui   ← 装配都在这一层
+VoiceMikonCSharp.WebView    → Core + Shell（UI 层：WinForms 壳 + WebView2 + 原始 CSS）
+VoiceMikonCSharp.App        → Core + Audio + Engines + Shell + WebView   ← 装配都在这一层
 ```
+
+> ⚠ **`VoiceMikonCSharp.Ui`（Avalonia 自绘层）已删除**（2026-12-02）。
+> UI 层现在是 `VoiceMikonCSharp.WebView` —— 视觉由 WebView2 里的原始 CSS/JS 负责，
+> 宿主只是 WinForms 壳。`Shell` 里的 Avalonia 包引用也一并摘掉了。
+> 依赖方向见上（`Ui → Core + Shell` 那行已作废）。
 
 - **`Core` 只认 `IRecorder` / `IDrainableRecorder` 窄接口，不引用 `Audio`**：
   `Audio` 引用 `Core`（电平泵在 Core），反过来会成环，MSBuild 直接报错。

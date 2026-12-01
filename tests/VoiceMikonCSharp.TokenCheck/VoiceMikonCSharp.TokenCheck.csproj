@@ -12,11 +12,12 @@
 
   <ItemGroup>
     <!--
-      引用 VoiceMikonCSharp.Ui 是为了直接比对 **真正在跑的那两张 palette**
-      （CapsuleTheme.DarkPalette / LightPalette），而不是抄一份副本 —— 抄的副本会漂移。
-      VoiceMikonCSharp.Ui 是类库，被引用只是拿它的托管程序集。
+      ⚠ 不再引用 VoiceMikonCSharp.Ui（Avalonia 版已删除）：
+      原来的对照物是它的 CapsuleTheme.DarkPalette / LightPalette，
+      而 UI 层换成 WebView2 之后**颜色只由 CSS 决定**，C# 侧没有第二份调色板了。
+      抄一份副本进来正是当初要避免的漂移来源，所以对照物改成 CSS 自身
+      （三处 token 块彼此自洽）。详见 Program.cs 的类注释。
     -->
-    <ProjectReference Include="..\..\src\VoiceMikonCSharp.Ui\VoiceMikonCSharp.Ui.csproj" />
   </ItemGroup>
 
 </Project>

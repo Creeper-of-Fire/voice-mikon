@@ -47,17 +47,16 @@ public sealed class CapsuleWindow : WebViewForm
     /// <summary>窗口高（逻辑像素）。来源：capsule.py 的 <c>WIN_H = 260</c>。</summary>
     public const int LogicalHeight = 260;
 
-    /// <summary>命中裁形每边外扩的余量（**物理**像素）。来源：capsule.py 的 <c>REGION_MARGIN</c>。</summary>
-    private const int RegionMargin = 3;
-
-    /// <summary>文字条的圆角半径（逻辑 CSS 像素）。来源：capsule.py 的 <c>TEXTBAR_RADIUS_PX</c>。</summary>
-    private const int TextbarRadiusPx = 14;
-
-    /// <summary>浮层的圆角半径（逻辑 CSS 像素）。来源：capsule.py 的 <c>OVERLAY_RADIUS_PX</c>。</summary>
-    private const int OverlayRadiusPx = 12;
+    /// <summary>
+    /// 命中裁形的常量（外扩余量 / 圆角半径）都搬到 <see cref="RegionGeometry"/> 了 ——
+    /// 那边是纯计算，能被单元测试直接覆盖；这里只留窗口本身的事。
+    /// </summary>
 
     /// <summary>常驻悬浮球：前端就绪后等这么久再让球露脸。</summary>
     private static readonly TimeSpan OrbShowDelay = TimeSpan.FromSeconds(0.3);
+
+    /// <summary>分层窗口的 surface 是否已经上传过（只在首次区域上报时补传一次）。</summary>
+    private bool _surfaceUploaded;
 
     /// <summary>守卫的轮询间隔（秒）。来源：capsule.py 的 <c>GUARD_SPARSE</c>。</summary>
     private const double GuardIntervalSeconds = 0.15;
@@ -401,6 +400,10 @@ public sealed class CapsuleWindow : WebViewForm
         {
             ApplyToolStyle();
 
+            // ⚠ 透明底子必须在**显示前**就位：分层窗口没有 surface 时
+            // 鼠标命中不到（整窗被算成透明）；传早了/传晚了都会出黑边。
+            EnsureTransparentSurface();
+
             // WebView2 的子窗口没有 NOACTIVATE：每次显示都重刷一遍。
             SetNoActivateTree();
             NativeMethods.ShowWindow(hwnd, NativeMethods.SW_SHOWNOACTIVATE);
@@ -548,6 +551,10 @@ public sealed class CapsuleWindow : WebViewForm
         try
         {
             ApplyToolStyle();
+
+            // 同 ShowCapsule：透明底子必须在显示前就位。
+            EnsureTransparentSurface();
+
             SetNoActivateTree();
             NativeMethods.ShowWindow(hwnd, NativeMethods.SW_SHOWNOACTIVATE);
             BringToTop();
@@ -864,7 +871,7 @@ public sealed class CapsuleWindow : WebViewForm
         }
 
         IReadOnlyDictionary<string, (double X, double Y, double W, double H)>? rects =
-            ParseRegions(payload.Value);
+            RegionGeometry.ParseRegions(payload.Value);
         if (rects is null)
         {
             return;
@@ -880,6 +887,17 @@ public sealed class CapsuleWindow : WebViewForm
 
         _log.Debug($"收到区域上报: {string.Join(", ", rects.Select(kv => $"{kv.Key}={kv.Value}"))}");
 
+        // 透明底子在这时也传一次：窗口尺寸到这时候已经定了
+        // （照 Python 版 host/capsule.py 的 _on_regions）。
+        //
+        // ⚠ 重传 surface 会吞掉 WebView2 的画面（DWM 按新 surface 重新裁剪
+        // 子窗口，而 WebView2 不会主动重绘）→ 所以**只在首次上报**时传。
+        if (!_surfaceUploaded)
+        {
+            _surfaceUploaded = true;
+            EnsureTransparentSurface();
+        }
+
         // 裁形：
         //   胶囊 / 球 → 矩形
         //   文字条   → 14px 圆角矩形
@@ -889,7 +907,7 @@ public sealed class CapsuleWindow : WebViewForm
         // 状态切换和形状变化不是同一拍，矩形不会切出怪形状。
         var pieces = new List<(int L, int T, int R, int B, int Radius)>();
 
-        foreach (string key in new[] { "textbar", "pill", "overlay" })
+        foreach (string key in RegionGeometry.KnownKeys)
         {
             if (!rects.TryGetValue(key, out (double X, double Y, double W, double H) rect))
             {
@@ -902,13 +920,8 @@ public sealed class CapsuleWindow : WebViewForm
                 continue;
             }
 
-            (int L, int T, int R, int B) = Expand(rect, scale);
-            int radius = key switch
-            {
-                "overlay" => (int)Math.Round(OverlayRadiusPx * scale, MidpointRounding.ToEven),
-                "textbar" => (int)Math.Round(TextbarRadiusPx * scale, MidpointRounding.ToEven),
-                _ => 0,
-            };
+            (int L, int T, int R, int B) = RegionGeometry.Expand(rect, scale);
+            int radius = RegionGeometry.RadiusFor(key, scale);
 
             pieces.Add((L, T, R, B, radius));
         }
@@ -932,69 +945,6 @@ public sealed class CapsuleWindow : WebViewForm
         // 只有让 DWM 重新合成一次（把窗口提到置顶组顶端）命中才生效。
         BringToTop();
     }
-
-    /// <summary>解析前端上报的矩形（逻辑像素）。</summary>
-    /// <param name="payload">上报的矩形。</param>
-    /// <returns>各块的矩形；解析不了返回 null。</returns>
-    private static IReadOnlyDictionary<string, (double X, double Y, double W, double H)>? ParseRegions(
-        JsonElement payload)
-    {
-        JsonElement root = payload;
-        if (root.ValueKind == JsonValueKind.String)
-        {
-            try
-            {
-                using JsonDocument doc = JsonDocument.Parse(root.GetString() ?? string.Empty);
-                root = doc.RootElement.Clone();
-            }
-            catch (JsonException)
-            {
-                return null;
-            }
-        }
-
-        if (root.ValueKind != JsonValueKind.Object)
-        {
-            return null;
-        }
-
-        var result = new Dictionary<string, (double, double, double, double)>(StringComparer.Ordinal);
-
-        foreach (string key in new[] { "textbar", "pill", "overlay" })
-        {
-            if (!root.TryGetProperty(key, out JsonElement raw) || raw.ValueKind != JsonValueKind.Array)
-            {
-                continue;
-            }
-
-            double[] values = raw.EnumerateArray()
-                .Select(v => v.ValueKind == JsonValueKind.Number ? v.GetDouble() : 0d)
-                .ToArray();
-            if (values.Length != 4)
-            {
-                return null;
-            }
-
-            result[key] = (values[0], values[1], values[2], values[3]);
-        }
-
-        if (result.Count == 0)
-        {
-            return null;
-        }
-
-        return result;
-    }
-
-    /// <summary>逻辑矩形 → 物理矩形（外扩 <see cref="RegionMargin"/> 物理像素）。</summary>
-    private static (int L, int T, int R, int B) Expand(
-        (double X, double Y, double W, double H) rect,
-        double scale)
-        => (
-            (int)Math.Round(rect.X * scale, MidpointRounding.ToEven) - RegionMargin,
-            (int)Math.Round(rect.Y * scale, MidpointRounding.ToEven) - RegionMargin,
-            (int)Math.Round((rect.X + rect.W) * scale, MidpointRounding.ToEven) + RegionMargin,
-            (int)Math.Round((rect.Y + rect.H) * scale, MidpointRounding.ToEven) + RegionMargin);
 
     /// <summary>
     /// 把窗口的命中区域裁成几块的**并集**（物理像素、窗口坐标）。

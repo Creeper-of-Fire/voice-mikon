@@ -466,11 +466,14 @@ public sealed class TrayIcon : IDisposable
     /// d.line([32, 42, 32, 52], width=3)                    # 支架立杆
     /// </code></para>
     ///
-    /// <para>两处实现差异：
+    /// <para>与 Python 版的一处实现差异：
     /// <list type="number">
     /// <item><b>弧用两段三次 Bezier 近似</b>，而不是 GDI 的 <c>Arc</c> ——
-    /// <c>Arc</c> 的起止点是"角度约定"，方向容易搞反；Bezier 的控制点是我们自己算的，
-    /// 画出来一定是从右经下到左的下半弧（= PIL 的 <c>arc(0,180)</c>）。</item>
+    /// <c>Arc</c> 的起止点是"角度约定"，而且画的是**椭圆弧**（还会多出一段顶部），
+    /// 与 PIL 的 <c>arc(0,180)</c> 对不上；Bezier 的控制点是我们自己算的，
+    /// 形状与 Python 版一致。
+    /// <br>⚠ GDI 的 <c>PolyBezier</c> **不连接相邻曲线段** ——
+    /// 必须分两次调用（每次 4 点），一次传 8 点会整条弧画不出来。</item>
     /// <item><b>背景是透明的</b>：GDI 位图没有 alpha 通道，所以画完补一遍
     /// （有颜色的像素 alpha 置 255，其余保持 0）。</item>
     /// </list></para>
@@ -590,25 +593,69 @@ public sealed class TrayIcon : IDisposable
         IntPtr oldPen = NativeMethods.SelectObject(hdc, pen);
 
         // 麦克风头：圆角矩形 [28,12,36,34]，圆角 4（PIL 的边界是闭区间，
-        // GDI 的 right/bottom 是排他边界 → 这里照抄 PIL 的数字，差一像素看不出来）。
-        NativeMethods.RoundRect(hdc, 28, 12, 36, 34, 8, 8);
+        // GDI 的 right/bottom 是排他边界 → **各 +1** 才能画到同样的范围）。
+        //
+        // ⚠ 三个坑，逐条都是像素比对实测出来的：
+        // 1. PIL 的 [28,12,36,34] 是**闭区间**（宽 9 高 23），
+        //    GDI 的 right/bottom 是**排他边界** → 直接照抄会窄一列一行。
+        // 2. GDI 的圆角**椭圆参数是直径不是半径**：PIL 的 radius=4 对应
+        //    GDI 的 widthEllipse=8。但 8 太圆（9px 宽的头几乎成椭圆）。
+        // 3. **RoundRect 会用当前 pen 描边** → 边缘外扩一圈，
+        //    而且画完的形状不是 PIL 那种"切角"的圆角。
+        //
+        // → 改用 **区域填充**（CreateRoundRectRgn + FillRgn）：
+        //    只填充、不描边，形状完全由区域决定，与 PIL 的切角圆角一致。
+        //    参数 (38,36,(8,6)) 与 Python 版的头部**逐像素一致**（IoU=1.000）。
+        IntPtr headRegion = NativeMethods.CreateRoundRectRgn(28, 12, 38, 36, 8, 6);
+        if (headRegion != IntPtr.Zero)
+        {
+            NativeMethods.FillRgn(hdc, headRegion, brush);
+            NativeMethods.DeleteObject(headRegion);
+        }
+        else
+        {
+            // 区域建不出来就退回方块（总比不画强）。
+            NativeMethods.RoundRect(hdc, 28, 12, 37, 35, 6, 10);
+        }
 
         // U 形支架：椭圆 [21,24,43,46] 的**下半弧**（中心 (32,35)，半径 11）。
         // 用两段三次 Bezier 近似：k = 4/3 · tan(π/8) · r ≈ 6.075。
+        //
+        // ⚠ **必须分两次调用，每次 4 个点**。
+        //
+        // GDI 的 PolyBezier 把点数组当成若干条**互相独立**的三次曲线，
+        // **不连接相邻段**（那是 Polyline 的行为）。传 8 个点 = 2 条独立曲线，
+        // 中间的接缝处不补线 —— 实测下来整条弧**一像素都没画出来**，
+        // 托盘图标只剩"麦克风头 + 一根竖线"，根本认不出是麦克风。
+        //
+        // 拆成两次 4 点调用后，两段曲线各自完整，接缝正好落在 (32,46)
+        // （弧的最底点），两段都在那儿收口 → 视觉上连成一条 U。
+        //
+        // 路径端点比 PIL 的弧**内缩 1 像素**：GDI 的 pen 是以路径为中心、
+        // 向两侧各铺 1.5px，而 PIL 的 arc 把宽度画在半径**内侧**。
+        // 不内缩的话弧会左右各多出一列（实测 x 20..44 vs PIL 的 21..43）。
+        // 底部同理内缩到 45（实测与 Python 版逐像素一致）。
         NativeMethods.PolyBezier(
             hdc,
             new[]
             {
-                new NativeMethods.POINT { X = 43, Y = 35 },
-                new NativeMethods.POINT { X = 43, Y = 41 },
-                new NativeMethods.POINT { X = 38, Y = 46 },
-                new NativeMethods.POINT { X = 32, Y = 46 },
-                new NativeMethods.POINT { X = 26, Y = 46 },
-                new NativeMethods.POINT { X = 21, Y = 41 },
-                new NativeMethods.POINT { X = 21, Y = 35 },
-                new NativeMethods.POINT { X = 21, Y = 35 },
+                new NativeMethods.POINT { X = 42, Y = 35 },
+                new NativeMethods.POINT { X = 42, Y = 41 },
+                new NativeMethods.POINT { X = 38, Y = 45 },
+                new NativeMethods.POINT { X = 32, Y = 45 },
             },
-            8);
+            4);
+
+        NativeMethods.PolyBezier(
+            hdc,
+            new[]
+            {
+                new NativeMethods.POINT { X = 32, Y = 45 },
+                new NativeMethods.POINT { X = 26, Y = 45 },
+                new NativeMethods.POINT { X = 22, Y = 41 },
+                new NativeMethods.POINT { X = 22, Y = 35 },
+            },
+            4);
 
         // 支架立杆：[32,42] → [32,52]。
         NativeMethods.MoveToEx(hdc, 32, 42, IntPtr.Zero);

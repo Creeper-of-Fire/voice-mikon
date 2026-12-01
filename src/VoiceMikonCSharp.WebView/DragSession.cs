@@ -148,8 +148,19 @@ public sealed class DragSession
             return false;
         }
 
-        return now.Value.X != start.Value.X || now.Value.Y != start.Value.Y;
+        return HasMoved(start.Value, now.Value);
     }
+
+    /// <summary>
+    /// 按下位置与松手位置是否不同（**纯函数**）。
+    ///
+    /// <para>点一下球（没挪过）= 开始录音；挪过 = 拖动。
+    /// 两者的区别就在这里，所以这条判定单独拎出来可测。</para>
+    /// </summary>
+    /// <param name="start">按下时的窗口左上角（物理像素）。</param>
+    /// <param name="end">松手时的窗口左上角（物理像素）。</param>
+    internal static bool HasMoved((int X, int Y) start, (int X, int Y) end)
+        => start.X != end.X || start.Y != end.Y;
 
     /// <summary>窗口当前的左上角（物理像素）。</summary>
     private (int X, int Y)? WindowOrigin()

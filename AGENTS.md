@@ -163,6 +163,28 @@ VoiceMikonCSharp.App        → Core + Audio + Engines + Shell + WebView   ← �
 - **Win32 P/Invoke 集中在 `src/VoiceMikonCSharp.Shell/NativeMethods.cs`**：
   唯一例外是 `src/VoiceMikonCSharp.App/Program.cs` 里的 `AttachConsole` / `GetStdHandle`
   （进程入口自己要的）。别的项目里出现 `[DllImport]` 就是走偏了。
+- **托盘表情图标走 `LoadImage` 加载 `.ico`，不用 System.Drawing**：
+  Shell 是 `net10.0`（不是 `-windows`），解 PNG 要 System.Drawing / WIC，
+  都会破坏依赖方向。Win32 的 `LoadImage(LR_LOADFROMFILE)` 原生吃 `.ico`，
+  还会自己从多尺寸 ico 里挑最接近的那一档。
+  资源在 `src/VoiceMikonCSharp.App/Resources/tray/<状态>.ico`，
+  build 时由 `CopyTrayIcons` 目标拷到输出目录的 `tray\` 下；
+  **文件缺失就回落到 GDI 画的麦克风图标**（不会让托盘空着）。
+  ⚠ 这些图标是 TYPE-MOON 的 IP，**不可商用** —— 见仓库根 `NOTICE.md`。
+
+- **托盘图标的尺寸阶梯必须做全，代码要按任务栏的 DPI 取那一档**：
+  Windows 各档 DPI 下 `SM_CXSMICON` 的取值是 `16 * dpi/96` ——
+  100%=16 / 125%=20 / 150%=24 / 175%=28 / 200%=32 / 225%=36 /
+  250%=40 / 300%=48 / 400%=64。
+  **ico 里每一档都要有**，这样 Windows 命中即原样使用，**不缩放就不糊**。
+  ⚠ 取尺寸**不能直接用 `GetSystemMetrics(SM_CXSMICON)`** ——
+  它返回的是**系统 DPI**（主显示器）的值；托盘图标实际画在**任务栏所在显示器**上，
+  多屏且各屏 DPI 不同时会挑错档。
+  正确做法（见 `TrayIcon.TrayIconPixelSize`）：
+  `FindWindow("Shell_TrayWnd")` → `MonitorFromWindow` → `GetDpiForMonitor`
+  → `GetSystemMetricsForDpi(SM_CXSMICON, dpi)`。
+  还要定时（2s）复查：任务栏拖到别的屏 / 改了显示设置后要按新尺寸重载
+  （见 `TrayIcon.CheckDpiChanged`）。
 - **本地推理走 Python 子进程**（`python/asr_server/`），C# 侧用命名管道通信。
   不要为了"少一个进程"把 torch 拉回主进程 —— 那样几百 MB 常驻内存就回来了。
 

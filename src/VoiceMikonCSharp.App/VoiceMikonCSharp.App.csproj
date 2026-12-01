@@ -113,8 +113,7 @@
 
   <!--
     把 app.ico 复制到输出 / 发布目录。
-
-    ⚠ 为什么不用 CopyToOutputDirectory / CopyToPublishDirectory：
+  ⚠ 为什么不用 CopyToOutputDirectory / CopyToPublishDirectory：
     .ico 在 SDK 的默认项里被特殊处理（既不当 Content 也不当 None 带过去），
     声明了也不走 —— 所以这里用显式的 Copy 目标（跟上面 QrScanner 一个路子）。
 
@@ -133,6 +132,29 @@
           DestinationFolder="$(PublishDir)"
           SkipUnchangedFiles="true"
           Condition="'$(PublishDir)' != '' AND Exists('$(MSBuildThisFileDirectory)Resources\app.ico')" />
+  </Target>
+
+  <!--
+    把托盘表情图标（tray\*.ico）复制到输出 / 发布目录的 tray\ 下。
+
+    ⚠ 同样不能用 CopyToOutputDirectory —— .ico 被 SDK 特殊处理（见上）。
+    ⚠ 拷成 **tray\ 子目录**而不是平铺到根：GuiHost 按
+      <AppContext.BaseDirectory>\tray\ 找它们（见 GuiHost.TrayIconDirectory）。
+
+    这些图标是 **TYPE-MOON / FGO 的角色 IP**（玉藻前），
+    授权边界见 assets/third-party/tamamo-icons/README.md。
+  -->
+  <Target Name="CopyTrayIcons" AfterTargets="Build;Publish">
+    <ItemGroup>
+      <_TrayIconFile Include="$(MSBuildThisFileDirectory)Resources\tray\*.ico" />
+    </ItemGroup>
+    <Copy SourceFiles="@(_TrayIconFile)"
+          DestinationFolder="$(OutDir)tray\"
+          SkipUnchangedFiles="true" />
+    <Copy SourceFiles="@(_TrayIconFile)"
+          DestinationFolder="$(PublishDir)tray\"
+          SkipUnchangedFiles="true"
+          Condition="'$(PublishDir)' != ''" />
   </Target>
 
 </Project>

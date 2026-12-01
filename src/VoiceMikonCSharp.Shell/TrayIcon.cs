@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
 using System.Runtime.InteropServices;
 using System.Threading;
 
@@ -123,6 +125,27 @@ public sealed class TrayIcon : IDisposable
     private const uint WmShutdown = NativeMethods.WM_APP + 3;
 
     /// <summary>
+    /// 自定义消息：检查 DPI 是不是变了（变了要按新尺寸重载图标）。
+    ///
+    /// <para>托盘图标的大小跟着**任务栏所在显示器**的 DPI 走。用户把任务栏拖到
+    /// 另一块缩放不同的屏上、或者改了显示设置，图标就该换个尺寸重新加载 ——
+    /// 否则会一直用旧尺寸的那一帧，被 Windows 缩放，图标发糊。</para>
+    /// </summary>
+    private const uint WmCheckDpi = NativeMethods.WM_APP + 5;
+
+    /// <summary>DPI 检查定时器 ID。</summary>
+    private const int DpiTimerId = 1;
+
+    /// <summary>DPI 检查间隔（毫秒）。</summary>
+    private const int DpiCheckIntervalMs = 2000;
+
+    /// <summary>
+    /// 上一次加载图标时用的像素尺寸。
+    /// 用来判断 DPI 变了没有（变了 → 重载）。
+    /// </summary>
+    private int _loadedIconSize;
+
+    /// <summary>
     /// 托盘图标的事件回调消息（<c>uCallbackMessage</c>）。
     ///
     /// <para>⚠ <b>必须是自定义消息，不能用系统鼠标消息 ID</b>。</para>
@@ -165,6 +188,21 @@ public sealed class TrayIcon : IDisposable
     private bool _disposed;
 
     /// <summary>
+    /// 表情图标资源目录（放着<code>tray-&lt;状态&gt;.ico</code>）。
+    ///
+    /// <para>为空 = 走 GDI 现画的老图标（麦克风 + 状态色圆）。
+    /// 非空 = 从目录里挑对应状态的 <code>.ico</code> 加载，
+    /// **加载不到就回落到 GDI 画法**（不至于托盘空着）。</para>
+    ///
+    /// <para>为什么放<code>.ico</code> 而不是 <code>.png</code>：
+    /// Shell 项目是 <c>net10.0</c>（不是 <c>-windows</c>），
+    /// 解 PNG 要 System.Drawing / WIC，都会破坏依赖方向；
+    /// 而 Win32 的 <c>LoadImage</c> 原生吃 <code>.ico</code>，
+    /// 还能自己挑最合适的那一档尺寸。</para>
+    /// </summary>
+    private string? _iconDir;
+
+    /// <summary>
     /// 用户选了某个菜单项。参数是菜单项的 <see cref="TrayMenuEntry.Key"/>。
     ///
     /// <para>⚠ 这个回调在**托盘线程**上触发（Win32 消息线程），不是 UI 线程 ——
@@ -174,6 +212,22 @@ public sealed class TrayIcon : IDisposable
 
     /// <summary>双击托盘图标时触发的菜单项 key（默认项）。</summary>
     public event EventHandler<string>? DefaultItemActivated;
+
+    /// <summary>
+    /// 指定表情图标资源目录（里面放<code>tray-&lt;状态&gt;.ico</code>）。
+    ///
+    /// <para>必须在 <see cref="Start"/> 之前调 —— 托盘图标是在启动时建起来的。</para>
+    ///
+    /// <para>⚠ 目录里的文件按状态名找：<code>idle.ico</code> /
+    /// <code>recording.ico</code> / <code>processing.ico</code> /
+    /// <code>warn.ico</code> / <code>error.ico</code>。
+    /// 缺哪个状态就回落到 GDI 画的老图标。</para>
+    /// </summary>
+    /// <param name="directory">资源目录（绝对路径）。传 null / 空 = 不用表情图标。</param>
+    public void SetIconDirectory(string? directory)
+    {
+        _iconDir = string.IsNullOrWhiteSpace(directory) ? null : directory;
+    }
 
     /// <summary>
     /// 起托盘（建窗口 + 注册图标 + 进消息循环）。
@@ -331,6 +385,10 @@ public sealed class TrayIcon : IDisposable
         {
             AddIcon();
 
+            // DPI 变化监测：托盘图标尺寸跟着任务栏所在显示器的 DPI 走。
+            // 定时问一次，变了就重载（见 CheckDpiChanged）。
+            NativeMethods.SetTimer(_handle, new IntPtr(DpiTimerId), DpiCheckIntervalMs, IntPtr.Zero);
+
             // 真正的阻塞式消息循环：GetMessage 在队列为空时挂起等，直到有消息或 WM_QUIT。
             // ⚠ 不能用 PeekMessage 轮询：那样只是把当前队列抽干就跳出 try，
             //   finally 立刻 RemoveIcon + DestroyWindow、线程结束 —— 托盘图标从来没出现过。
@@ -420,9 +478,43 @@ public sealed class TrayIcon : IDisposable
                 NativeMethods.PostQuitMessage(0);
                 return true;
 
+            case WmCheckDpi:
+                // 任务栏换了屏 / 显示设置改了 → 尺寸变了就重载图标。
+                CheckDpiChanged();
+                return true;
+
+            case NativeMethods.WM_TIMER:
+                // 定时器只用来定期查 DPI，不当托盘事件处理。
+                CheckDpiChanged();
+                return true;
+
             default:
                 return false;
         }
+    }
+
+    /// <summary>
+    /// 检查托盘图标的尺寸是不是该变了（DPI 变了）。
+    ///
+    /// <para>变了就按新尺寸重画一次并推给 Shell。用的是
+    /// <see cref="ApplyState"/>（它会重新创建图标句柄并 <c>NIM_MODIFY</c>）。</para>
+    /// </summary>
+    private void CheckDpiChanged()
+    {
+        if (_iconDir is null)
+        {
+            // 没配表情图标 → 走 GDI 画法，尺寸固定（64），不用管 DPI。
+            return;
+        }
+
+        int size = TrayIconPixelSize();
+        if (size == _loadedIconSize)
+        {
+            return;
+        }
+
+        _loadedIconSize = size;
+        ApplyState();
     }
 
     /// <summary>
@@ -578,10 +670,134 @@ public sealed class TrayIcon : IDisposable
     /// （有颜色的像素 alpha 置 255，其余保持 0）。</item>
     /// </list></para>
     /// </summary>
+    /// <summary>
+    /// 从表情图标目录里加载某个状态的 <code>.ico</code>。
+    ///
+    /// <para>用 Win32 的 <c>LoadImage</c>（<c>LR_LOADFROMFILE</c>）：
+    /// 它自己会从多尺寸 ico 里挑最接近 <paramref name="size"/> 的那一档，
+    /// 不用我们解 PNG。</para>
+    ///
+    /// <para>⚠ **尺寸必须对上任务栏那块屏的实际 DPI**。
+    /// 托盘图标画在任务栏上，任务栏可能在另一块 DPI 不同的屏上；
+    /// <c>GetSystemMetrics(SM_CXSMICON)</c> 返回的是**系统 DPI**（主屏）的值，
+    /// 多屏下会算错档 —— 挑到的那一帧不是精确尺寸，Windows 就只能缩放，图标发糊。
+    /// 这里用 <c>GetSystemMetricsForDpi</c> 按任务栏的 DPI 算，
+    /// 保证 ico 里有**精确匹配**的那一帧（16/20/24/28/32/36/40/48/64… 全都备齐）。</para>
+    ///
+    /// <para>返回的句柄归调用方，必须 <c>DestroyIcon</c>。</para>
+    /// </summary>
+    /// <param name="state">状态。</param>
+    /// <returns>图标句柄；没有对应文件 / 加载失败返回 <see cref="IntPtr.Zero"/>。</returns>
+    private IntPtr LoadCustomIcon(TrayIconState state)
+    {
+        string? dir = _iconDir;
+        if (dir is null)
+        {
+            return IntPtr.Zero;
+        }
+
+        // 状态名 → 文件名：warn / error / processing / recording / idle。
+        // 枚举名用小写；.ico 里没有对应文件就返回 0 → 回落 GDI 画法。
+        string name = state switch
+        {
+            TrayIconState.Recording => "recording",
+            TrayIconState.Processing => "processing",
+            TrayIconState.Warn => "warn",
+            TrayIconState.Error => "error",
+            _ => "idle",
+        };
+
+        string path = Path.Combine(dir, name + ".ico");
+        if (!File.Exists(path))
+        {
+            return IntPtr.Zero;
+        }
+
+        int size = TrayIconPixelSize();
+
+        try
+        {
+            IntPtr handle = NativeMethods.LoadImage(
+                IntPtr.Zero,
+                path,
+                NativeMethods.IMAGE_ICON,
+                size,
+                size,
+                NativeMethods.LR_LOADFROMFILE);
+
+            if (handle == IntPtr.Zero)
+            {
+                // 加载失败（文件损坏 / 不是合法 ico）→ 回落 GDI 画法，别让托盘空着。
+                int err = Marshal.GetLastWin32Error();
+                Trace.WriteLine($"托盘表情图标加载失败({path}, err={err}),回落到默认图标");
+            }
+            else
+            {
+                // 记下这次用的尺寸 —— DPI 变了要按新尺寸重载（见 CheckDpiChanged）。
+                _loadedIconSize = size;
+            }
+
+            return handle;
+        }
+        catch (Exception ex)
+        {
+            Trace.WriteLine($"托盘表情图标加载异常({path}): {ex.Message}");
+            return IntPtr.Zero;
+        }
+    }
+
+    /// <summary>
+    /// 托盘图标应该用多少像素画 —— **按任务栏所在显示器的 DPI** 算。
+    ///
+    /// <para>托盘画在任务栏上，任务栏在多屏环境下可能不在主显示器上，
+    /// 各屏 DPI 还不一样。所以这里：找任务栏窗口 → 取它所在的显示器 → 取该屏 DPI →
+    /// 用 <c>GetSystemMetricsForDpi(SM_CXSMICON, dpi)</c> 算小图标边长。</para>
+    ///
+    /// <para>任何一步取不到就退回 <c>SM_CXSMICON</c>（系统 DPI 的值），
+    /// 单屏机器上那就是对的。</para>
+    /// </summary>
+    /// <returns>图标边长（像素）。</returns>
+    private static int TrayIconPixelSize()
+    {
+        try
+        {
+            IntPtr taskbar = NativeMethods.FindWindow("Shell_TrayWnd", null);
+            if (taskbar != IntPtr.Zero)
+            {
+                IntPtr monitor = NativeMethods.MonitorFromWindow(taskbar, NativeMethods.MONITOR_DEFAULTTONEAREST);
+                if (monitor != IntPtr.Zero &&
+                    NativeMethods.GetDpiForMonitor(monitor, NativeMethods.MDT_EFFECTIVE_DPI, out uint dpiX, out _) == 0 &&
+                    dpiX > 0)
+                {
+                    int size = NativeMethods.GetSystemMetricsForDpi(NativeMethods.SM_CXSMICON, dpiX);
+                    if (size > 0)
+                    {
+                        return size;
+                    }
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            Trace.WriteLine($"取任务栏 DPI 失败: {ex.Message}");
+        }
+
+        int fallback = NativeMethods.GetSystemMetrics(NativeMethods.SM_CXSMICON);
+        return fallback > 0 ? fallback : IconSize;
+    }
+
     /// <param name="state">状态。</param>
     /// <returns>图标句柄；失败返回 0。</returns>
-    private static IntPtr CreateTrayIcon(TrayIconState state)
+    private IntPtr CreateTrayIcon(TrayIconState state)
     {
+        // 表情图标优先：目录里找到对应状态的 .ico 就用它。
+        // 找不到（没配目录 / 文件缺失 / 加载失败）才回落到下面 GDI 现画的麦克风。
+        IntPtr custom = LoadCustomIcon(state);
+        if (custom != IntPtr.Zero)
+        {
+            return custom;
+        }
+
         uint color = state switch
         {
             TrayIconState.Recording => ColorRecording,

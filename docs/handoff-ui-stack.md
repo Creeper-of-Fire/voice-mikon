@@ -388,6 +388,30 @@ C# 版只抄了"挂 `WS_EX_LAYERED`"，**漏了传 surface**。
 **验证方式**（别只靠肉眼）：用 `WindowFromPoint` 扫一遍窗口区域，
 看每个点命中的是不是本进程 —— 命中图应该正好是"球 + 胶囊"两块形状，其余穿透。
 
+#### 一之二、exe 图标缺失（桌面快捷方式改不了图标）
+
+**症状**：桌面快捷方式的「更改图标」报"该文件不包含图标"。
+
+**根因**：**.NET 生成的托管 exe 默认不带图标资源** —— 图标只在程序集清单里，
+不在 PE 资源段。要嵌进去得用 `<ApplicationIcon>`。
+
+**修法**（`src/VoiceMikonCSharp.App/Resources/app.ico`）：
+图标取自 master 的 `src/voice_mikon/host/static/app.ico`
+（Rust launcher 用的是同一个文件，见 `master:launcher/build.rs`）——
+两个版本同产品同图标。csproj 里：
+
+```xml
+<ApplicationIcon>Resources\app.ico</ApplicationIcon>
+```
+
+⚠ **`.ico` 不能靠 `CopyToOutputDirectory` / `CopyToPublishDirectory` 复制**：
+SDK 把 `.ico` 特殊处理了，声明成 `None` 或 `Content` 都不走。
+要用**显式的 Copy 目标**（跟 `CopyCompanionQrScanner` 一个路子，见 App.csproj 的 `CopyAppIcon`）。
+
+> 顺带一提：想把二进制文件从 git 里取出来时，**别用 `git show ... > file`** ——
+> PowerShell 会把二进制当文本处理，文件直接损坏（实测写出来 0 字节）。
+> 用 `git cat-file blob` 配 `Process` 的**原始字节流**重定向。
+
 #### 二、托盘图标认不出是麦克风
 
 **症状**：托盘图标只有"麦克风头 + 一根竖线"，U 形支架的弧**完全没画出来**。

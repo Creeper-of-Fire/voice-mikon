@@ -79,42 +79,48 @@ portable 约定（运行时数据只进项目内的 `data/`）见上级目录 `.
   **不是**识别那 1 秒 —— 识别期间切过去的窗口**会**成为落点。
   （这跟"点悬浮球那一下别抢焦点"是两件事：那条规矩在 UI 层，见 `UiBinder` 的 `GiveBackFocus`。）
 
-## Avalonia 11 的坑（都踩过，别重踩）
+## WebView2 层的坑（都踩过，别重踩）
 
-- **XAML 里写 `Transition.Property="Width"` 会得到 null**，运行时
-  `NullReferenceException`。要写全限定名（`Layoutable.Width`）或者干脆在代码里
-  设过渡 —— 本项目统一在代码里设。
-  （来源：`archive/docs/feasibility.md` 意外发现 #2）
-- **自定义类不能叫 `Theme`**：Avalonia 11 给 `StyledElement` 加了同名实例属性
-  `Theme`（类型 `ControlTheme`），在窗口子类里 `Theme.Toggle()` 会解析到那个
-  属性上。我们的主题类叫 `OverlayTheme` / `CapsuleTheme` / `PanelTheme`。
-  （来源：意外发现 #1）
-- **`Avalonia.Rect` 的语义是 `(x, y, width, height)`**，不是
-  `(left, top, right, bottom)`。按后者拼 `Rect`，球的命中区宽度会算成 276
-  而不是 40。
-- **`Padding` 的顺序是 左,上,右,下**（`Thickness`），**不能照抄 CSS 的两值简写**：
-  CSS 的 `padding: 10px 8px` 是"上下 10、左右 8"，Avalonia 的 `Padding="10,8"`
-  是"左 10、上 8"。要写四值 `8,10,8,10` 才对应。
-- **`Window.Width` 要显式设**：只让内容撑宽（`SizeToContent.WidthAndHeight`）
-  出来的是**物理**像素，175% 缩放下右边被裁掉一大截。宽度要同时设在
-  `Window.Width` 和根控件的 `Width` 上，`SizeToContent` 只管高度。
+> Avalonia 时代的坑（`Transition.Property` 返回 null、自定义类不能叫 `Theme`、
+> `Avalonia.Rect` 的语义、`Thickness` 的顺序…）已随 `VoiceMikonCSharp.Ui` 一起删掉，
+> 历史记录在 `archive/docs/feasibility.md`。**下面这些是现在还生效的。**
+
+- **layered 窗口不传 surface = 鼠标完全穿透**：
+  Windows 对 layered 窗口是**逐像素**看 surface 的 alpha 决定命中的。
+  只挂 `WS_EX_LAYERED` 而不传 surface → surface 处处 alpha=0 → 系统认为整窗透明 →
+  连 WebView2 画出来的球也一起算成透明 → **点不到、拖不动**（只剩热键能用）。
+  修法见 `Shell/LayeredSurface.cs`（传一张整窗 alpha=1 的黑色 surface）。
+- **`BLENDFUNCTION` 的 `AlphaFormat` 写错 = 整窗纯黑**：
+  必须 `BLENDFUNCTION(AC_SRC_OVER, 0, 255, AC_SRC_ALPHA)`。
+  `AlphaFormat` 写成 255（非法值）→ 系统**忽略源位图的 alpha 通道** →
+  surface 被当成完全不透明 → 窗口一块纯黑。
+- **surface 的上传时机**：必须在**显示之前**传。传早了（WebView2 还没画）→
+  纯黑铺满、合成层没被正确裁剪 → 黑边。调用点在 `ShowCapsule` / `ShowOrb` /
+  首次区域上报，**不在建窗时**。
+- **`PolyBezier` 不连接相邻曲线段**：一次传 8 个点 = 2 条独立曲线，接缝不补线 →
+  整条弧**一像素都画不出来**。要画连续的弧就分多次 4 点调用。
+- **PIL 闭区间 vs GDI 排他边界**：`rounded_rectangle([28,12,36,34])` 是闭区间，
+  `RoundRect(28,12,36,34)` 是排他边界 → 形状差一列。用 `CreateRoundRectRgn` +
+  `FillRgn`（只填不描）才对得上。
+- **`FormBorderStyle=None` 实测仍带 `WS_CAPTION`**：
+  24×64 的非客户区会让视口尺寸与裁形坐标全偏。`WebViewForm.CreateParams` 里显式清掉。
 - **验证工具必须声明 DPI 感知**：不声明的进程拿到的是**虚拟化坐标**
   （3840×2160 被当成 2194×1234），`GetClientRect`、屏幕抓取、"窗口位置对不对"
   会一起看错。要信 `PrintWindow`，不要信屏幕抓取。
-  （来源：K4a §2 根因 C）
+  ⚠ **反过来也要注意**：没声明 DPI awareness 的**探针程序**查到的缩放是 1.00，
+  而真实 App（per-monitor-v2）里 `GetDpiForMonitor` 是正常的（1.75 / 1.50）。
+  **别拿探针环境的 DPI 值去判断 App 里的行为。**
+  （来源：K4a §2 根因 C + 2026-12-02 实测）
 - **不激活的窗口收不到键盘事件**：`WS_EX_NOACTIVATE` 的窗口收不到键盘输入，
   所有按键都走全局热键（`RegisterHotKey`）。而且"不激活"与"文字可选中/可复制"
-  互斥 —— 文字条按下时临时 `SetAllowActivation(true)`，松手切回。
+  互斥 —— 文字条按下时临时放开激活，松手切回。
   （来源：意外发现 #5、#6）
-- **Avalonia 没实现 `WM_MOUSEACTIVATE`**：不抢焦点完全依赖 `WS_EX_NOACTIVATE`。
-- **真透明靠自绘**：`TransparencyLevelHint=Transparent` +
-  `SystemDecorations=None` + `Background=Transparent`；点击穿透靠 `SetWindowRgn`
-  的窗口区域，**不是**靠透明像素。
-- **形变每帧都要 resize 窗口 + 重裁区域**，是形变期唯一明显的掉帧来源。
-- **内存**：AOT 工作集约 80 MB、JIT 约 117 MB（`archive/docs/feasibility.md`，
-  测的是**只有窗口层**的验证壳，不是整个 App）。相对 Python 版的 300–500 MB
-  降了 4–6 倍，但离 20–50 MB 的目标还有距离，差距主要来自 Avalonia 的 Skia
-  渲染后端。
+- **真透明靠 WebView2 自己的 alpha + `SetWindowRgn`**：
+  `DefaultBackgroundColor = Color.Transparent`（不渲染背景）+ 分层窗口不绘制背景
+  → alpha=0 处真透出桌面；点击穿透靠 `SetWindowRgn` 的窗口区域，**不是**靠透明像素。
+  ⚠ **绝不能叠色键**（`TransparencyKey` / `SetLayeredWindowAttributes`）：
+  那会让 WinForms 改走 `UpdateLayeredWindow` 整窗拍平，合成层的 alpha 被拍没 →
+  文字条四边长黑边。
 
 ## 架构约束
 

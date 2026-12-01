@@ -16,7 +16,18 @@
       输出照常可见；双击时没有父控制台 → 静默（见 Program.TryAttachParentConsole）。
     -->
     <OutputType>WinExe</OutputType>
-    <AssemblyName>VoiceMikonCSharp.App</AssemblyName>
+    <!--
+      程序名 = VoiceMikon（跟 Python 版同名）。
+
+      为什么不是 VoiceMikonCSharp.App：桌面快捷方式指向的那个 exe 叫
+      VoiceMikon.exe，剪贴板管理器（Ditto 一类）把来源标成**映像文件名** ——
+      Python 版靠 Rust launcher（自己就是跑 Python 的那个进程）才拿到
+      "VoiceMikon.exe" 这个名字；C# 版不需要壳，exe 自己就叫 VoiceMikon 即可。
+
+      RootNamespace 仍是 VoiceMikonCSharp.App（命名空间不跟着改名走，
+      免得一批 using 全改）。
+    -->
+    <AssemblyName>VoiceMikon</AssemblyName>
     <!--
       桌面壳：**WinForms**（不是 Avalonia）。
       UI 层是 WebView2（视觉由 WebView2 里的原始 CSS/JS 负责），

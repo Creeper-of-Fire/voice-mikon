@@ -32,15 +32,15 @@ public enum TrayIconState
 /// <param name="Label">显示文字。</param>
 /// <param name="Key">回调时传回的标识（Python 版的 <c>key</c>）。</param>
 /// <param name="IsSeparator">是不是分隔线。</param>
-/// <param name="IsDefault">是不是默认项（双击托盘图标时执行）。</param>
+/// <param name="IsDefault">是不是默认项（左键单击托盘图标时执行）。</param>
 public sealed record TrayMenuEntry(string Label, string Key, bool IsSeparator = false, bool IsDefault = false);
 
 /// <summary>
 /// 托盘图标（Win32 <c>Shell_NotifyIcon</c> + <c>TrackPopupMenu</c>）。
 ///
-/// <para>和 <see cref="HotKeyWindow"/> 是同一类东西：**没有 Avalonia 控件**，
+/// <para>和 <see cref="HotKeyWindow"/> 是同一类东西：**没有任何 UI 框架控件**，
 /// 靠 Win32 消息驱动，所以放在 Shell 层。它自己起一条线程跑消息循环 ——
-/// 托盘图标不依赖任何一个 Avalonia 窗口，胶囊窗口关了它也该还在。</para>
+/// 托盘图标不依赖任何一个窗口，胶囊窗口关了它也该还在。</para>
 ///
 /// <para>翻译自 voice-mikon/src/voice_mikon/host/tray.py：
 /// <list type="bullet">
@@ -48,8 +48,44 @@ public sealed record TrayMenuEntry(string Label, string Key, bool IsSeparator = 
 /// <item>菜单项文案与顺序照 <c>__main__.py</c> 的 <c>tray.set_menu([...])</c>。</item>
 /// </list></para>
 ///
-/// <para><b>不搬</b> pystray：它自己起线程跑消息循环、异常处理套异常处理的那套写法。
-/// 这里用最直接的 Win32 做法 —— 一条线程、一个 message-only 窗口、一个消息循环。</para>
+/// <para><b>为什么不用现成的托盘库</b>（这问题被问过两次，结论记在这儿）：
+/// <list type="bullet">
+/// <item><b>WinForms 内置的 <c>NotifyIcon</c></b>：内部是
+///   <c>Shell_NotifyIcon</c> + <c>ContextMenuStrip</c>（WinForms <b>自绘</b>菜单，
+///   不是原生外观），而且必须在 UI 线程上用。本项目的托盘是
+///   <b>独立线程 + message-only 窗口</b>（设计要求：托盘不依赖任何窗口）——
+///   换过去要重构线程模型，还换不回原生菜单外观。</item>
+/// <item><b>第三方库</b>：C# 生态里**确实有**不少成熟的托盘库 ——
+///   <list type="bullet">
+///   <item><c>H.NotifyIcon</c>（216 万下载）、<c>TrayIcon</c>（nullsoftware，4.4 万）、
+///         <c>NativeTray</c>：<b>WPF</b> 的 —— 本项目是 WinForms + WebView2，不搭。</item>
+///   <item><c>PeanutButter.TrayIcon</c>（101 万）：WinForms 的，菜单是 ContextMenuStrip
+///         （自绘外观，与 Python 版的原生菜单不一致）。</item>
+///   <item><c>citelao.SystrayIcon</c>（1.6 千，<b>纯 Win32</b>、原生菜单、AOT 兼容）：
+///         最对口，但要带 Rust DLL 依赖，下载量也不是主流量级。</item>
+///   <item><c>SimpleTrayIcon</c> / <c>DotTray</c>：纯 Win32，但下载量都在几千级别。</item>
+///   </list></item>
+/// </list></para>
+///
+/// <para><b>更要紧的一点：换库并不能自动免疫这类 bug。</b>
+/// 本项目踩的两个坑（悬停弹菜单 / 菜单失去焦点不消失）都是
+/// <b>Win32 API 层面的用法问题</b>，不是"少了某个库"——
+/// Python 版用的 pystray <b>本身就是手写 Win32</b>，它的源码里写得很清楚：
+/// <code>
+/// # TrackPopupMenuEx does not behave unless our systray window is the foreground window
+/// win32.SetForegroundWindow(self._hwnd)
+/// </code>
+///（见 <c>pystray/_win32.py</c>。）<b>用库 ≠ 不踩坑，只是"踩过坑的库不踩"。</b>
+/// 下面是照 pystray 的做法。</para>
+///
+/// <para>⚠ <b>自己写 Win32 的代价：细节必须自己趟平</b>。
+/// 本类踩过两个坑（都是 Win32 的标准步骤，漏了就出怪现象）：
+/// <list type="number">
+/// <item><c>uCallbackMessage</c> 必须是自定义消息，且按 lParam 分发 ——
+///   否则**鼠标碰到图标就弹菜单**。</item>
+/// <item>弹菜单前必须 <c>SetForegroundWindow</c> ——
+///   否则**菜单失去焦点不消失**。</item>
+/// </list></para>
 ///
 /// <para>⚠ <b>退出前必须 <c>Dispose</c></b>：否则托盘里会留一枚死图标
 /// （进程没了，图标还在，用户点了没反应）。</para>
@@ -73,6 +109,27 @@ public sealed class TrayIcon : IDisposable
 
     /// <summary>自定义消息：关闭（退出前用）。</summary>
     private const uint WmShutdown = NativeMethods.WM_APP + 3;
+
+    /// <summary>
+    /// 托盘图标的事件回调消息（<c>uCallbackMessage</c>）。
+    ///
+    /// <para>⚠ <b>必须是自定义消息，不能用系统鼠标消息 ID</b>。</para>
+    ///
+    /// <para>Shell 把托盘区域的**各种**鼠标交互（移动 / 按下 / 抬起 / 双击）
+    /// 都用 <c>uCallbackMessage</c> 这个 ID 发给回调窗口，
+    /// **具体是什么事件放在 lParam 里**。
+    /// 所以这个 ID 只是个"载体"—— 必须按 lParam 分发才知道是什么事件。</para>
+    ///
+    /// <para>之前这里写的是 <c>WM_RBUTTONUP</c>（0x0205），于是：
+    /// <list type="bullet">
+    /// <item>悬停（lParam = WM_MOUSEMOVE）也命中了那个 case → <b>鼠标碰到图标就弹菜单</b>；</item>
+    /// <item><c>case WM_LBUTTONDBLCLK</c> 永远走不到（Shell 发的是 uCallbackMessage）→ 双击默认动作失效。</item>
+    /// </list></para>
+    ///
+    /// <para>Python 版（pystray）也是这么做的：<c>uCallbackMessage=WM_NOTIFY</c>
+    /// （自定义消息）+ 按 lParam 分发。见 pystray/_win32.py。</para>
+    /// </summary>
+    private const uint WmTrayCallback = NativeMethods.WM_APP + 4;
 
     /// <summary>菜单项的命令 id 起点。</summary>
     private const int MenuCommandBase = 1000;
@@ -341,13 +398,10 @@ public sealed class TrayIcon : IDisposable
                 ApplyState();
                 return true;
 
-            case NativeMethods.WM_RBUTTONUP:
-            case NativeMethods.WM_CONTEXTMENU:
-                ShowContextMenu();
-                return true;
-
-            case NativeMethods.WM_LBUTTONDBLCLK:
-                InvokeDefault();
+            case WmTrayCallback:
+                // ⚠ Shell 的所有托盘事件都走这一条 —— **具体是什么事件在 lParam 里**。
+                // 必须按事件类型分发，不能一律弹菜单（否则鼠标一碰到图标就弹）。
+                HandleTrayEvent((uint)(lParam.ToInt64() & 0xFFFF));
                 return true;
 
             case WmShutdown:
@@ -356,6 +410,40 @@ public sealed class TrayIcon : IDisposable
 
             default:
                 return false;
+        }
+    }
+
+    /// <summary>
+    /// 处理一个托盘事件（<c>lParam</c> 里的事件 ID）。
+    /// </summary>
+    /// <param name="evt">
+    /// 事件 ID：<c>WM_MOUSEMOVE</c> / <c>WM_RBUTTONUP</c> /
+    /// <c>WM_CONTEXTMENU</c> / <c>WM_LBUTTONUP</c> / <c>WM_LBUTTONDBLCLK</c> 等。
+    /// </param>
+    private void HandleTrayEvent(uint evt)
+    {
+        switch (evt)
+        {
+            // 右键 → 弹菜单（菜单键 / Shift+F10 也走这里）。
+            case NativeMethods.WM_RBUTTONUP:
+            case NativeMethods.WM_CONTEXTMENU:
+                ShowContextMenu();
+                break;
+
+            // 左键单击 → 默认动作（开始 / 停止录音）。
+            // ⚠ 用**单击**不是双击：pystray 的 Windows 后端也是
+            //   `if lparam == WM_LBUTTONUP: self()`（见 pystray/_win32.py），
+            //   两边行为要对齐。
+            case NativeMethods.WM_LBUTTONUP:
+            case NativeMethods.WM_LBUTTONDBLCLK:
+                InvokeDefault();
+                break;
+
+            // 悬停（WM_MOUSEMOVE）等其余事件一律不理会 ——
+            // **鼠标碰到图标就弹菜单**就是这么来的。
+            case NativeMethods.WM_MOUSEMOVE:
+            default:
+                break;
         }
     }
 
@@ -376,7 +464,7 @@ public sealed class TrayIcon : IDisposable
             hWnd = _handle,
             uID = 1,
             uFlags = NativeMethods.NIF_MESSAGE | NativeMethods.NIF_ICON | NativeMethods.NIF_TIP,
-            uCallbackMessage = NativeMethods.WM_RBUTTONUP,
+            uCallbackMessage = WmTrayCallback,
             hIcon = icon,
             szTip = _tip,
             szInfo = string.Empty,
@@ -730,6 +818,25 @@ public sealed class TrayIcon : IDisposable
 
             NativeMethods.GetCursorPos(out NativeMethods.POINT cursor);
 
+            // ⚠ **菜单失去焦点不自动消失 —— 根因在这里。**
+            //
+            // Win32 的规矩：TrackPopupMenu 弹出的菜单，只有在**调用它的窗口
+            // 当时是前台窗口**时，用户点别处才会自动把它关掉。
+            // 托盘窗口是后台的、从来不是前台 → Windows 没理由关菜单 →
+            // 菜单就一直挂在屏幕上，只能手动点它或者按 ESC。
+            //
+            // 标准做法（两步，缺一不可）：
+            //   1. 弹之前把托盘窗口设为前台 —— 后台线程直接调 SetForegroundWindow
+            //      会被 Windows 的「前台锁」策略拒绝（返回 false），
+            //      所以要先 AttachThreadInput 挂上前台线程的输入队列。
+            //   2. 弹完之后 PostMessage(WM_NULL) —— 解掉菜单持有的前台锁，
+            //      否则菜单关不掉、下次也弹不动。
+            bool wasForeground = NativeMethods.GetForegroundWindow() == _handle;
+            if (!wasForeground)
+            {
+                BringToForegroundForMenu();
+            }
+
             // 菜单弹在鼠标左上方一点（完全贴着鼠标会盖住图标）。
             uint command = NativeMethods.TrackPopupMenu(
                 menu,
@@ -739,6 +846,10 @@ public sealed class TrayIcon : IDisposable
                 0,
                 _handle,
                 IntPtr.Zero);
+
+            // 解锁：菜单已经关掉了，把前台还给用户原来的窗口。
+            // 不发这条的话，前台锁会一直挂着 —— 下次弹菜单可能直接失败。
+            NativeMethods.PostMessage(_handle, NativeMethods.WM_NULL, IntPtr.Zero, IntPtr.Zero);
 
             if (command != 0)
             {
@@ -759,7 +870,50 @@ public sealed class TrayIcon : IDisposable
         }
     }
 
-    /// <summary>双击托盘图标 → 执行默认项。</summary>
+    /// <summary>
+    /// 把托盘窗口设为前台窗口（弹菜单前必须做，否则菜单不会自动消失）。
+    ///
+    /// <para>⚠ 后台线程直接调 <c>SetForegroundWindow</c> 会被 Windows 的
+    /// 「前台锁」策略拒绝（调用线程没有前台权，返回 false）。
+    /// 绕法：<c>AttachThreadInput</c> 把**前台窗口所在线程**的输入队列
+    /// 挂到我们这条线程上 —— 挂上之后我们就像前台线程一样，
+    /// SetForegroundWindow 就能成功。</para>
+    ///
+    /// <para>⚠ <b>必须成对解绑</b>：挂上了就要摘下来，
+    /// 否则我们的输入队列会一直和前台线程连着（键盘事件串线）。</para>
+    /// </summary>
+    private void BringToForegroundForMenu()
+    {
+        IntPtr foreground = NativeMethods.GetForegroundWindow();
+        if (foreground == IntPtr.Zero || foreground == _handle)
+        {
+            return;
+        }
+
+        uint fgThread = NativeMethods.GetWindowThreadProcessId(foreground, out _);
+        uint myThread = NativeMethods.GetCurrentThreadId();
+        if (fgThread == 0 || fgThread == myThread)
+        {
+            // 已经是前台线程（或拿不到线程 id）→ 直接设。
+            NativeMethods.SetForegroundWindow(_handle);
+            return;
+        }
+
+        bool attached = NativeMethods.AttachThreadInput(myThread, fgThread, true);
+        try
+        {
+            NativeMethods.SetForegroundWindow(_handle);
+        }
+        finally
+        {
+            if (attached)
+            {
+                NativeMethods.AttachThreadInput(myThread, fgThread, false);
+            }
+        }
+    }
+
+    /// <summary>执行默认项（左键单击托盘图标 → 开始 / 停止录音）。</summary>
     private void InvokeDefault()
     {
         List<TrayMenuEntry> entries;

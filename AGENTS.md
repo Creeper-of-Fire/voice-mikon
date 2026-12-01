@@ -99,6 +99,19 @@ portable 约定（运行时数据只进项目内的 `data/`）见上级目录 `.
   首次区域上报，**不在建窗时**。
 - **`PolyBezier` 不连接相邻曲线段**：一次传 8 个点 = 2 条独立曲线，接缝不补线 →
   整条弧**一像素都画不出来**。要画连续的弧就分多次 4 点调用。
+- **托盘的 `uCallbackMessage` 必须是自定义消息**：Shell 把托盘区域的**各种**鼠标交互
+  （移动 / 按下 / 抬起 / 双击）都用这个 ID 发过来，**具体事件放在 lParam 里**。
+  用系统鼠标消息 ID（如 `WM_RBUTTONUP`）当载体，就必须按 lParam 分发 ——
+  否则**鼠标碰到图标就弹菜单**（悬停的 lParam = `WM_MOUSEMOVE` 也命中了那个 case）。
+  照 pystray 的做法：自定义消息 + 按 lParam 分发（见 `.venv\Lib\site-packages\pystray\_win32.py`）。
+- **托盘菜单必须先 `SetForegroundWindow` 再 `TrackPopupMenu`**：Win32 的规矩是
+  **只有调用菜单的窗口当时是前台窗口**，用户点别处才会自动关掉菜单。
+  不设前台 → 菜单失去焦点也不消失，一直挂在屏幕上（只能手动点它或按 ESC）。
+  弹完还要 `PostMessage(WM_NULL)` 解锁，否则下次弹不动。
+  pystray 的注释原话："TrackPopupMenuEx does not behave unless our systray window
+  is the foreground window"。
+  ⚠ 后台线程调 `SetForegroundWindow` 会被「前台锁」拒绝 → 要先
+  `AttachThreadInput` 挂上前台线程的输入队列（**必须成对解绑**）。
 - **PIL 闭区间 vs GDI 排他边界**：`rounded_rectangle([28,12,36,34])` 是闭区间，
   `RoundRect(28,12,36,34)` 是排他边界 → 形状差一列。用 `CreateRoundRectRgn` +
   `FillRgn`（只填不描）才对得上。

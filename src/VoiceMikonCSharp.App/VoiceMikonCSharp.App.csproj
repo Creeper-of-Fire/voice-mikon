@@ -29,6 +29,18 @@
     -->
     <AssemblyName>VoiceMikon</AssemblyName>
     <!--
+      嵌入 exe 图标。
+
+      为什么必须有：没有它，Windows 资源管理器给 exe 显示的是**通用图标**，
+      桌面快捷方式的「更改图标」也会报"该文件不包含图标"——
+      .NET 生成的托管 exe 默认不带图标资源（图标只在程序集清单里，不在 PE 资源段）。
+
+      图标来源：master 分支的 src/voice_mikon/host/static/app.ico
+      （Rust launcher 用的是同一个文件，见 master:launcher/build.rs）——
+      两个版本同产品同图标。
+    -->
+    <ApplicationIcon>Resources\app.ico</ApplicationIcon>
+    <!--
       桌面壳：**WinForms**（不是 Avalonia）。
       UI 层是 WebView2（视觉由 WebView2 里的原始 CSS/JS 负责），
       WinForms 只提供窗口、消息循环与托盘宿主。
@@ -43,10 +55,17 @@
     <ProjectReference Include="..\VoiceMikonCSharp.Shell\VoiceMikonCSharp.Shell.csproj" />
     <!--
       UI 层：WebView2 承载的胶囊窗口 + 面板窗口 + 绑定层。
-      （旧的 Avalonia 版 VoiceMikonCSharp.Ui 仍在仓库与 sln 里，但**不再被引用**。）
+      （旧的 Avalonia 版 VoiceMikonCSharp.Ui 已删除。）
     -->
     <ProjectReference Include="..\VoiceMikonCSharp.WebView\VoiceMikonCSharp.WebView.csproj" />
   </ItemGroup>
+
+  <!--
+    exe 图标资源（Resources\app.ico）。
+
+    ApplicationIcon 只在**编译期**需要这个文件（把图标塞进 PE 资源段）。
+    拷到输出 / 发布目录由下面的 CopyAppIcon 目标负责（见那里的说明）。
+  -->
 
   <!--
     附属工具（二维码扫描）：**只建立构建期依赖**，不引用它的程序集。
@@ -90,6 +109,30 @@
           DestinationFolder="$(PublishDir)companions\QrScanner\%(RecursiveDir)"
           SkipUnchangedFiles="true"
           Condition="'$(PublishDir)' != ''" />
+  </Target>
+
+  <!--
+    把 app.ico 复制到输出 / 发布目录。
+
+    ⚠ 为什么不用 CopyToOutputDirectory / CopyToPublishDirectory：
+    .ico 在 SDK 的默认项里被特殊处理（既不当 Content 也不当 None 带过去），
+    声明了也不走 —— 所以这里用显式的 Copy 目标（跟上面 QrScanner 一个路子）。
+
+    用途：桌面快捷方式的「更改图标」可以直接选这个文件，
+    不用再去源码目录 Resources\ 下找。
+  -->
+  <Target Name="CopyAppIcon" AfterTargets="Build;Publish">
+    <ItemGroup>
+      <_AppIconFile Include="$(MSBuildThisFileDirectory)Resources\app.ico" />
+    </ItemGroup>
+    <Copy SourceFiles="@(_AppIconFile)"
+          DestinationFolder="$(OutDir)"
+          SkipUnchangedFiles="true"
+          Condition="Exists('$(MSBuildThisFileDirectory)Resources\app.ico')" />
+    <Copy SourceFiles="@(_AppIconFile)"
+          DestinationFolder="$(PublishDir)"
+          SkipUnchangedFiles="true"
+          Condition="'$(PublishDir)' != '' AND Exists('$(MSBuildThisFileDirectory)Resources\app.ico')" />
   </Target>
 
 </Project>

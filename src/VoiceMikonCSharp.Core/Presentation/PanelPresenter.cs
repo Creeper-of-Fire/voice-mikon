@@ -58,7 +58,7 @@ public sealed record PanelSnapshot
     /// 提示语级别（info / warning / error）—— 决定提示语的配色。
     ///
     /// <para>⚠ Python 版**没有**这一项（那边 <c>.notice</c> 只有一个颜色）：
-    /// 这是 K5 任务书明确要求的一条（"notice 按 level 配色"），见 docs/k5-panel.md。</para>
+    /// 这是任务书明确要求的一条（"notice 按 level 配色"），理由见 docs/decisions.md D-32。</para>
     /// </summary>
     public string NoticeLevel { get; init; } = "info";
 }

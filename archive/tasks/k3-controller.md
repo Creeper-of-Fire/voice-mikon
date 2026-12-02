@@ -444,7 +444,7 @@ tests/VoiceMikonCSharp.App.Tests/                             端到端测试（
 
 **文档**
 ```
-docs/k3-controller.md                               本文件
+archive/tasks/k3-controller.md                   本文件
 docs/core-api.md                                    UI 阶段的唯一接口依据
 ```
 

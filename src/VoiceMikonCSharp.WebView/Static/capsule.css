@@ -1,8 +1,24 @@
 /* voice-mikon 录音胶囊样式
  *
- * 视觉实现**移植自 OpenType** 的 ``src/renderer/floating-bar.css``
- * (AGPL-3.0,https://github.com/ct-jyjntc/opentype-public)。
- * 本项目整体按 AGPL-3.0-or-later 发布(见仓库根目录 LICENSE)。
+ * 本文件整体按 AGPL-3.0-or-later 发布(见仓库根目录 LICENSE)。
+ *
+ * 授权边界(**精确清单**,不是笼统的"移植自 OpenType"):
+ *   衍生自 OpenType(AGPL-3.0,https://github.com/ct-jyjntc/opentype-public)
+ *   的 ``src/renderer/floating-bar.css`` 与 ``app.css``。
+ *   搬自 OpenType:
+ *     - ``.recording-pill`` 结构与尺寸链
+ *     - ``.bar-cancel`` / ``.bar-stop`` / ``.bar-content`` / ``.bar-label`` /
+ *       ``.bar-state`` 的尺寸与配色
+ *     - ``.done`` / ``.error`` / ``.warning`` 阶段切换
+ *     - ``@keyframes bar-spin``
+ *     - ``:root`` 里的 token 块(约 20 个色值)
+ *   本文件自有:
+ *     - 上方文字条
+ *     - 悬浮球、球菜单
+ *     - 波形(MiniMax Code 的 ``asr-volume-bars`` 规格)
+ *     - 计时
+ *     - 球 ↔ 胶囊的形变过渡
+ *     - 三档主题切换(跟随系统 / 白天 / 黑夜)
  *
  * 移植了三处本地适配(不是原样照抄):
  *   1. 胶囊的拖动**自己实现**(而且只有「自定义」位置模式才允许)

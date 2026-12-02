@@ -19,6 +19,12 @@
     <RootNamespace>QrScanner</RootNamespace>
     <AssemblyName>QrScanner</AssemblyName>
     <!--
+      本工具与语音主程序**零 import**（双向），主程序只经 Process.Start 把它当独立进程拉起 ——
+      不是主程序的衍生作品，不继承仓库的 AGPL-3.0，单独以 MIT 授权（见同目录 LICENSE）。
+      翻译自本仓库 python 分支的 companions/qr_scanner/（那也是独立工具，同为 MIT）。
+    -->
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <!--
       卫星资源只留英文：省得每个 UI 线程都去查缺失的本地化资源。
       （界面文案是中文，但这跟卫星资源是两回事。）
     -->

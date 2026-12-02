@@ -377,6 +377,27 @@
   `Core/Inject/Injector.cs`、`Core/Controller/CoreController.Recording.cs`、
   `WebView/CapsuleWindow.cs`。
 
+### D-40 自有代码 MIT、OpenType 衍生部分 AGPL、编译产物整体 AGPL
+
+- **结论**：本仓库**按目录（MIT）与按文件（AGPL）两级**切授权：
+  - **MIT**：`src/VoiceMikonCSharp.Core/` `Shell/` `Engines/` `Audio/`、`asr/`、
+    `python/asr_server/`、`companions/QrScanner/` —— 零 OpenType 内容；
+  - **AGPL-3.0**：`src/VoiceMikonCSharp.WebView/`（`Static/` 衍生自 OpenType）、
+    `src/VoiceMikonCSharp.App/`、`docs/` `archive/`；
+  - **编译产物**：`dotnet publish` 出来的 `VoiceMikon.exe` 及其全部依赖文件**整体 AGPL**
+    （它含 `WebView/Static/`）；`QrScanner.exe` 是独立可执行文件，单独 MIT。
+  - 切分边界是**文件级**的（`Static/` 下 5 个文件），**不是项目级**的 ——
+    `WebView/*.cs` 自有，但因嵌入 Static，整个程序集按 AGPL。
+- **为什么**：**用户决定**。再授权是**单向门** —— AGPL → MIT 可以（版权人自己持有版权，
+  可以对自有部分另行授权），MIT → AGPL 不可以（已经发出去的授权收不回）。
+  所以切之前必须把边界画精确，否则一次"顺手再授权"就把已发布的 MIT 变成违约。
+  同时**尊重 OpenType**：它的衍生内容保持 AGPL，不因为"只是抄了几段 CSS"就当自有代码处理；
+  为此在 5 个文件的头部**精确标注**搬了什么、自有什么 —— 含糊的"移植自 OpenType"
+  既对上游不诚实，也对下游（想复用自有部分的人）没用。
+- **现状**：[`NOTICE.md`](../NOTICE.md) §1 的授权表 + 「OpenType 衍生范围」清单；
+  各 MIT 目录内有一份 `LICENSE`（首行说明该目录为何是 MIT）；根目录 `LICENSE`（AGPL 全文）
+  与 `LICENSE-MIT`（MIT 全文）并存。
+
 ---
 
 ## 5. Panel 层

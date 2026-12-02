@@ -2,10 +2,19 @@
  *
  * 纯原生 JS：零 npm、零框架、零 CDN、零外部字体/图标请求，离线可用。
  *
- * 胶囊的**外观**(胶囊形状 / 按钮 / 阶段切换)**移植自 OpenType**
- * (https://github.com/ct-jyjntc/opentype-public) 的
- * ``src/renderer/floating-bar.tsx`` —— AGPL-3.0。
- * 本项目整体按 AGPL-3.0-or-later 发布(见 LICENSE)。
+ * 授权边界(**精确清单**,不是笼统的"移植自 OpenType"):
+ *   衍生自 OpenType(AGPL-3.0,https://github.com/ct-jyjntc/opentype-public)
+ *   的 ``src/renderer/floating-bar.tsx``。
+ *   搬自 OpenType:
+ *     - 阶段 class 切换逻辑(``applyMode``:recording / processing / done /
+ *       error / warning / cancelled,与 OpenType 的 mode 切换一致)
+ *   本文件自有:
+ *     - 桥接(``window.__capsule`` 宿主→JS / ``window.__bridge`` JS→宿主)
+ *     - 拖拽(``makeDraggable`` 与焦点冻结)
+ *     - 主题切换(跟随系统 / 白天 / 黑夜)
+ *     - 位置记忆(``config.orb.geometry``)
+ *
+ * 本文件整体按 AGPL-3.0-or-later 发布(见 LICENSE)。
  *
  * 与移植版的差异(适配改动,不是照抄):
  *   - **波形是本项目自有的,不是 OpenType 的**:按 MiniMax Code 的

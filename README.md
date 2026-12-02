@@ -15,9 +15,17 @@ Windows 全局语音输入。按一次全局热键（或点一下悬浮球）开
 `asr/` 在 `python` 那边被收进了 `src/voice_mikon/engines/`，在本分支里被
 `python/asr_server/asr_server.py`（子进程管道壳）直接 import。
 
-> **许可证：AGPL-3.0-or-later**。录音胶囊的样式与波形算法移植自
-> [OpenType](https://github.com/ct-jyjntc/opentype-public)（同为 AGPL-3.0），
-> 见 [`LICENSE`](LICENSE)。托盘表情图标是 TYPE-MOON 的 IP，**不可商用**，见 [`NOTICE.md`](NOTICE.md)。
+> **许可证（按目录划分，边界与理由见 [`NOTICE.md`](NOTICE.md)）**：
+>
+> - **自有代码 MIT**：`src/VoiceMikonCSharp.Core/` `Shell/` `Engines/` `Audio/`、
+>   `asr/`、`python/asr_server/` —— 零 OpenType 内容，各目录内有一份 `LICENSE`
+>   （全文见 [`LICENSE-MIT`](LICENSE-MIT)）。
+> - **AGPL-3.0-or-later**：`src/VoiceMikonCSharp.WebView/`（`Static/` 衍生自
+>   [OpenType](https://github.com/ct-jyjntc/opentype-public)，同为 AGPL-3.0）与
+>   `src/VoiceMikonCSharp.App/`；**编译产物 `VoiceMikon.exe` 整体按 AGPL-3.0 分发**
+>   （全文见 [`LICENSE`](LICENSE)）。
+> - **MIT**：`companions/QrScanner/` —— 独立进程工具，零 import（见其目录内 LICENSE）。
+> - **不可商用**：托盘表情图标是 TYPE-MOON 的 IP。
 
 ## 这是什么
 

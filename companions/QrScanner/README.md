@@ -2,8 +2,11 @@
 
 悬浮球右键菜单「二维码扫描」拉起的小工具：**截屏 → 全屏框选 → 解码 → 结果窗（自动复制）**。
 
-C# 重写版（`voice-mikon-csharp`）。Python 版在 `voice-mikon/companions/qr_scanner/`（tkinter + mss + pyzbar），
+C# 版（本目录）。Python 版在 `python` 分支的 `companions/qr_scanner/`（tkinter + mss + pyzbar），
 两边各跑各的，**互不认识**。
+
+**授权：MIT**（见同目录 [`LICENSE`](LICENSE)）—— 与语音主程序的 AGPL-3.0 无关，
+理由见下节「架构边界」。
 
 ## 架构边界（为什么独立）
 
@@ -14,8 +17,11 @@ C# 重写版（`voice-mikon-csharp`）。Python 版在 `voice-mikon/companions/q
 - 本项目在 `VoiceMikonCSharp.slnx` 的 `companions` solution folder 里（**不进 `src/`**）。
 - 主程序侧只有一根线：菜单点击 → `Process.Start` 拉起本工具（**独立进程**）。
   工具崩溃 / 被强杀不影响语音主程序；工具缺失时主程序发一条通知报路径。
-- UI 走 WinForms（选区 + 结果窗），**不碰 Avalonia** —— 不与主程序的透明 / 裁形那套纠缠，
+- UI 走 WinForms（选区 + 结果窗），**不碰 WebView2** —— 不与主程序的透明 / 裁形那套纠缠，
   附属工具没必要陪跑。
+- **授权上的推论**：正因为上面几条，本工具不是主程序的衍生作品，
+  **不继承 AGPL-3.0**（主程序的 AGPL 来自 OpenType 移植，传染源只在 WebView 层的 CSS），
+  单独以 **MIT** 授权。细节见仓库根 [`NOTICE.md`](../../NOTICE.md) §2。
 - 坐标全程物理像素：进程先声明 per-monitor v2，`SystemInformation.VirtualScreen` /
   `CopyFromScreen` / 鼠标事件坐标一套坐标走到底。
 

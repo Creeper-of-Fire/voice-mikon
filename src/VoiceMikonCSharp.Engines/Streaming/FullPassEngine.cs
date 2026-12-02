@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using VoiceMikonCSharp.Utils;
 
 namespace VoiceMikonCSharp.Engines.Streaming;
 
@@ -40,6 +41,8 @@ public sealed class FullPassEngine : StreamingEngine
     private readonly double _refreshFactor;
     private readonly int _minSamples;
     private readonly Func<double> _clock;
+
+    private static readonly Logger _log = Log.GetLogger("asr.stream");
 
     private readonly List<short[]> _parts = new();
     private int _totalSamples;
@@ -166,7 +169,7 @@ public sealed class FullPassEngine : StreamingEngine
             // 识别失败(引擎异常 / 切换模型时旧模型被换掉)只跳过这一轮。
             // 保持 debug:这是**旧回退路径**(默认走分句引擎),而且每 1.5 秒
             // 就会失败一次 —— 升到 WARNING 只会刷屏,分句路径的日志才有用。
-            Trace.WriteLine($"[asr.stream] 整段预览识别失败: {ex.Message}");
+            _log.Debug($"整段预览识别失败: {ex.Message}");
             return;
         }
 
@@ -191,7 +194,7 @@ public sealed class FullPassEngine : StreamingEngine
         }
         catch (Exception ex)
         {
-            Trace.WriteLine($"[asr.stream] partial 回调异常: {ex.Message}");
+            _log.Debug($"partial 回调异常: {ex.Message}");
         }
     }
 }

@@ -4,8 +4,8 @@ using System.Threading.Tasks;
 using System.Windows.Forms;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
-using VoiceMikonCSharp.Core;
 using VoiceMikonCSharp.Shell;
+using VoiceMikonCSharp.Utils;
 
 namespace VoiceMikonCSharp.WebView;
 

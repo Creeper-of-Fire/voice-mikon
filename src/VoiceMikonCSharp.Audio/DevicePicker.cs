@@ -3,7 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using NAudio.CoreAudioApi;
 using NAudio.Wave;
-using VoiceMikonCSharp.Core;
+using VoiceMikonCSharp.Utils;
 
 namespace VoiceMikonCSharp.Audio;
 
@@ -56,7 +56,7 @@ public static class DevicePicker
     /// <summary>采集速度正常的判定阈值（实测 2 秒，得到 >=1.2 秒算正常）。</summary>
     public const double ProbeOkRatio = 0.6;
 
-    private static readonly Logger _log = VoiceMikonCSharp.Core.Log.GetLogger("audio.devices");
+    private static readonly Logger _log = Log.GetLogger("audio.devices");
 
     /// <summary>列出所有可用的输入设备。</summary>
     public static IReadOnlyList<InputDevice> ListInputs()

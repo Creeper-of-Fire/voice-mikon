@@ -22,4 +22,11 @@
     NativeMethods.cs 是**唯一**放 P/Invoke 的地方（App 项目里的 AttachConsole 除外）。
   -->
 
+  <ItemGroup>
+    <!--
+      横切：日志 / 路径；Utils 是叶子，不引用任何本项目
+    -->
+    <ProjectReference Include="..\VoiceMikonCSharp.Utils\VoiceMikonCSharp.Utils.csproj" />
+  </ItemGroup>
+
 </Project>

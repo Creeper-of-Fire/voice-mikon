@@ -1,7 +1,7 @@
 using System;
 using System.Collections.Generic;
-using System.Diagnostics;
 using System.IO;
+using VoiceMikonCSharp.Utils;
 
 namespace VoiceMikonCSharp.Engines;
 
@@ -162,6 +162,8 @@ public abstract class AsrBackendBase : IAsrBackend
 /// </summary>
 public sealed class HotwordSource
 {
+    private static readonly Logger _log = Log.GetLogger("asr");
+
     private readonly List<string> _configWords;
     private readonly string? _hotwordsFile;
 
@@ -294,7 +296,7 @@ public sealed class HotwordSource
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            Trace.WriteLine($"[asr] 术语表 {path} 读取失败: {ex.Message}");
+            _log.Warning($"术语表 {path} 读取失败: {ex.Message}");
             return Array.Empty<string>();
         }
 

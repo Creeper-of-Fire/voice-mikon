@@ -63,7 +63,7 @@ portable 约定（运行时数据只进项目内的 `data/`）见上级目录 `.
 - **API key 不进 config**：`MINIMAX_API_KEY` 环境变量优先，`data/.env` 兜底；
   绝不进 `config.json`、绝不进日志（只报长度）。
 - **portable 数据在项目内的 `data/`**：配置、日志、录音留存全在 `data/`
-  （`Core/Paths.cs` 的 `Paths.DataDir`）。不要写 `%APPDATA%` /
+  （`Utils/Paths.cs` 的 `Paths.DataDir`）。不要写 `%APPDATA%` /
   `%LOCALAPPDATA%` / 注册表 —— 那些地方删项目删不掉，`git status` 也看不见，
   状态跟代码脱节就复现不了。
   （可用的覆盖环境变量：`VOICE_MIKON_HOME` / `VOICE_MIKON_CONFIG` /
@@ -140,12 +140,13 @@ portable 约定（运行时数据只进项目内的 `data/`）见上级目录 `.
 ### 依赖方向（别改）
 
 ```
-VoiceMikonCSharp.Engines    ← 不引用本仓库任何项目（引擎层的输入就是 short[] + 采样率）
-VoiceMikonCSharp.Shell      ← 不引用本仓库任何项目（窗口层 + 全部 Win32 P/Invoke）
-VoiceMikonCSharp.Core       → Shell + Engines
-VoiceMikonCSharp.Audio      → Core
-VoiceMikonCSharp.WebView    → Core + Shell（UI 层：WinForms 壳 + WebView2 + 原始 CSS）
-VoiceMikonCSharp.App        → Core + Audio + Engines + Shell + WebView   ← 装配都在这一层
+VoiceMikonCSharp.Utils      ← 不引用本仓库任何项目（日志 / 路径，横切）
+VoiceMikonCSharp.Engines    → Utils（引擎层的输入就是 short[] + 采样率）
+VoiceMikonCSharp.Shell      → Utils（窗口层 + 全部 Win32 P/Invoke）
+VoiceMikonCSharp.Core       → Utils + Shell + Engines
+VoiceMikonCSharp.Audio      → Core + Utils
+VoiceMikonCSharp.WebView    → Core + Shell + Utils（UI 层：WinForms 壳 + WebView2 + 原始 CSS）
+VoiceMikonCSharp.App        → Core + Audio + Engines + Shell + WebView + Utils   ← 装配都在这一层
 ```
 
 > ⚠ **`VoiceMikonCSharp.Ui`（Avalonia 自绘层）已删除**（2026-12-02）。
@@ -156,6 +157,9 @@ VoiceMikonCSharp.App        → Core + Audio + Engines + Shell + WebView   ← �
 - **`Core` 只认 `IRecorder` / `IDrainableRecorder` 窄接口，不引用 `Audio`**：
   `Audio` 引用 `Core`（电平泵在 Core），反过来会成环，MSBuild 直接报错。
   适配在 `VoiceMikonCSharp.Audio/RecorderAdapter.cs`。
+- **日志和路径在 Utils，不在 Core**：Log / Paths 是横切关注面，每层都要用，
+  所以住在依赖图的最底层。别把它们搬回 Core，也别在下游用 Trace.WriteLine
+  自己打日志（Release 下哪都不去）。
 - **UI 层不直接摸 `Config` / `ClipboardService` / `CoreController`**：
   配置读写走 `PanelPresenter` + `IPanelConfig`，剪贴板走
   `presenter.TryCopyResult()`，业务走 presenter 事件。

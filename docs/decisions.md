@@ -398,6 +398,30 @@
   各 MIT 目录内有一份 `LICENSE`（首行说明该目录为何是 MIT）；根目录 `LICENSE`（AGPL 全文）
   与 `LICENSE-MIT`（MIT 全文）并存。
 
+### D-41 日志与路径在 `Utils`，不在 Core：横切关注点住依赖图的最底层
+
+- **结论**：`Log` / `Paths` 住在叶子项目 **`VoiceMikonCSharp.Utils`**
+  （不引用任何 `VoiceMikonCSharp.*`，MIT），所有项目 `→ Utils`。
+  下游**不许**用 `Trace.WriteLine` 自己打日志，也不许在 Core 留转发壳。
+- **为什么**：`Core` 是业务层（状态机 / presenter / 注入 / 配置），但日志和路径是**横切关注面** ——
+  每一层都要用，不该住在依赖图的中间。以前它们在 Core，而依赖方向是 `Core → Shell + Engines`，
+  下游**碰不到**，只能各自 `Trace.WriteLine("[asr.xxx] …")`（Engines 15 处、Shell 3 处）——
+  `Trace` 默认没有监听器，Release 下这些日志**哪都不去**。
+  `Paths` 的错位还直接产生过一个 bug：`MinimaxBackend.ResolveDataDir()` 是 `Paths.DataDir` 的
+  **残缺副本**（少了"向上找仓库根"那一步，开发目录下指向不同的 `data/`），
+  `AppHost` 靠注入 `dataDir` 绕过它。搬家后副本和注入都删了。
+- **重构的理由是架构位置，不是测试覆盖**。"有测试在用"只证明它能跑，不证明它放对了。
+  搬家后没有为保住任何测试而保留对 Core 的反向依赖。
+- **日志格式比 Python 多一段 logger 名**：`[HH:mm:ss] LEVEL [asr.net] message`。
+  Python 版（和 K1 翻译的 C# 版）是 `[时间] 级别 消息`，logger 名收下但不输出 ——
+  以前下游靠方括号前缀分来源，迁到统一 logger 后前缀没了，不输出名字就分不清是哪一层打的。
+  只留 `voice_mikon.` 之后的最后一段，不让行太长。
+- **级别按代码里原有的书面意图定**，不按通用规则硬套：
+  `FullPassEngine` 的 partial 回调保持 Debug（原注释："升到 WARNING 只会刷屏"）；
+  `SentencePreviewEngine` 的预览句保持 Info（原注释："真机日志里要能直接看到分句在出字"）。
+- **现状**：`src/VoiceMikonCSharp.Utils/`（`Log.cs` / `Paths.cs` / `LICENSE`）；
+  `AGENTS.md`「依赖方向」里的 `Utils` 行；`NOTICE.md` §1 表。
+
 ---
 
 ## 5. Panel 层

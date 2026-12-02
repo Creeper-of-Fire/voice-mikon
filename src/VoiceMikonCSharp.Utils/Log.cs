@@ -2,7 +2,7 @@ using System;
 using System.IO;
 using System.Text;
 
-namespace VoiceMikonCSharp.Core;
+namespace VoiceMikonCSharp.Utils;
 
 /// <summary>日志级别（与 Python 版 logging 的级别名一一对应）。</summary>
 public enum LogLevel
@@ -109,8 +109,11 @@ public static class Log
             return;
         }
 
-        // 格式对齐 Python："[%(asctime)s] %(levelname)s %(message)s"，时间精度到秒
-        string line = $"[{DateTime.Now:HH:mm:ss}] {LevelName(level)} {message}";
+        // 格式对齐 Python："[%(asctime)s] %(levelname)s %(message)s"，时间精度到秒。
+        // 比 Python 多一段 logger 名（去掉 "voice_mikon." 前缀，只留最后一段，如 "asr.net"）：
+        // 以前下游各层用 Trace.WriteLine("[asr.net] …") 靠方括号前缀分来源，
+        // 迁到统一 logger 后前缀没了，不输出名字就分不清是哪一层打的。
+        string line = $"[{DateTime.Now:HH:mm:ss}] {LevelName(level)} [{ShortName(name)}] {message}";
 
         lock (Gate)
         {
@@ -135,6 +138,13 @@ public static class Log
         LogLevel.Error => "ERROR",
         _ => "INFO",
     };
+
+    /// <summary>"voice_mikon.asr.net" → "asr.net"；根 logger "voice_mikon" → "voice_mikon"。</summary>
+    private static string ShortName(string name)
+    {
+        const string prefix = "voice_mikon.";
+        return name.StartsWith(prefix, StringComparison.Ordinal) ? name.Substring(prefix.Length) : name;
+    }
 
     private static LogLevel ParseLevel(string level)
     {

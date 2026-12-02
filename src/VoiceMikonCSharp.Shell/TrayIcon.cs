@@ -1,9 +1,9 @@
 using System;
 using System.Collections.Generic;
-using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Threading;
+using VoiceMikonCSharp.Utils;
 
 namespace VoiceMikonCSharp.Shell;
 
@@ -106,6 +106,8 @@ public sealed record TrayMenuEntry(string Label, string Key, bool IsSeparator = 
 /// </summary>
 public sealed class TrayIcon : IDisposable
 {
+    private static readonly Logger _log = Log.GetLogger("shell.tray");
+
     /// <summary>图标边长（像素）。来源：tray.py 的 <c>make_icon</c> 里的 <c>size = 64</c>。</summary>
     public const int IconSize = 64;
 
@@ -729,7 +731,7 @@ public sealed class TrayIcon : IDisposable
             {
                 // 加载失败（文件损坏 / 不是合法 ico）→ 回落 GDI 画法，别让托盘空着。
                 int err = Marshal.GetLastWin32Error();
-                Trace.WriteLine($"托盘表情图标加载失败({path}, err={err}),回落到默认图标");
+                _log.Warning($"托盘表情图标加载失败({path}, err={err}),回落到默认图标");
             }
             else
             {
@@ -741,7 +743,7 @@ public sealed class TrayIcon : IDisposable
         }
         catch (Exception ex)
         {
-            Trace.WriteLine($"托盘表情图标加载异常({path}): {ex.Message}");
+            _log.Warning($"托盘表情图标加载异常({path}): {ex.Message}");
             return IntPtr.Zero;
         }
     }
@@ -779,7 +781,7 @@ public sealed class TrayIcon : IDisposable
         }
         catch (Exception ex)
         {
-            Trace.WriteLine($"取任务栏 DPI 失败: {ex.Message}");
+            _log.Warning($"取任务栏 DPI 失败: {ex.Message}");
         }
 
         int fallback = NativeMethods.GetSystemMetrics(NativeMethods.SM_CXSMICON);

@@ -7,6 +7,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using VoiceMikonCSharp.Core.Interop;
 using VoiceMikonCSharp.Shell;
+using VoiceMikonCSharp.Utils;
 
 namespace VoiceMikonCSharp.Core.Inject;
 
@@ -82,7 +83,7 @@ public sealed class Injector
     public const string ReasonModifierTimeout = "modifier_timeout";
     public const string ReasonKeysNotSent = "keys_not_sent";
 
-    private static readonly Logger _log = VoiceMikonCSharp.Core.Log.GetLogger("core.inject");
+    private static readonly Logger _log = Log.GetLogger("core.inject");
 
     private readonly ClipboardService _clipboard;
 

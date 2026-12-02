@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Text.Encodings.Web;
 using System.Text.Json;
+using VoiceMikonCSharp.Utils;
 
 namespace VoiceMikonCSharp.Core;
 
@@ -171,7 +172,20 @@ public sealed class NotificationHub
             _ => LogLevel.Info,
         };
 
-        Log.Write(level, "voice_mikon.notify", $"notify {note.Kind}: {note.Message}");
+        // 走 _log（名字就是 "voice_mikon.notify"），与搬家前的 Log.Write 同一个出口。
+        string message = $"notify {note.Kind}: {note.Message}";
+        switch (level)
+        {
+            case LogLevel.Error:
+                _log.Error(message);
+                break;
+            case LogLevel.Warning:
+                _log.Warning(message);
+                break;
+            default:
+                _log.Info(message);
+                break;
+        }
     }
 
     /// <summary>

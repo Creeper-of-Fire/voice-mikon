@@ -3,8 +3,8 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Threading;
 using NAudio.CoreAudioApi;
-using VoiceMikonCSharp.Core;
 using VoiceMikonCSharp.Core.Levels;
+using VoiceMikonCSharp.Utils;
 
 namespace VoiceMikonCSharp.Audio;
 
@@ -48,7 +48,7 @@ public sealed class Recorder : ILevelSource, IDisposable
     /// </summary>
     public const int RecorderBlockSize = 1024;
 
-    private static readonly Logger _log = VoiceMikonCSharp.Core.Log.GetLogger("audio.recorder");
+    private static readonly Logger _log = Log.GetLogger("audio.recorder");
 
     private readonly object _lock = new();
     private readonly List<short[]> _frames = new();

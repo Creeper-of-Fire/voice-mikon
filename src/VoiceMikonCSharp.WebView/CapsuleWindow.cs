@@ -5,10 +5,10 @@ using System.Drawing;
 using System.Linq;
 using System.Text.Json;
 using System.Threading;
-using VoiceMikonCSharp.Core;
 using VoiceMikonCSharp.Core.Interop;
 using VoiceMikonCSharp.Core.Presentation;
 using VoiceMikonCSharp.Shell;
+using VoiceMikonCSharp.Utils;
 
 // 隐式 using 里有 System.Threading / System.Windows.Forms，两边都有同名类型
 // （Timer / Monitor）—— 这里点名要哪一个。

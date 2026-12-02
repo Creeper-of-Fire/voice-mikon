@@ -1,5 +1,5 @@
 using System;
-using System.Diagnostics;
+using VoiceMikonCSharp.Utils;
 
 namespace VoiceMikonCSharp.Engines.Vad;
 
@@ -274,6 +274,8 @@ public class SileroUnavailable : Exception
 /// </summary>
 public static class VadFactory
 {
+    private static readonly Logger _log = Log.GetLogger("asr.vad");
+
     /// <summary>判定层可选值（与 config.json 的 <c>preview_vad</c> 一致）。</summary>
     public static readonly string[] Modes = { "silero", "energy" };
 
@@ -309,7 +311,7 @@ public static class VadFactory
             onFallback?.Invoke(
                 ex.Reason,
                 $"Silero VAD 不可用({ex.Message})，预览断句已降级为能量判定");
-            Trace.WriteLine($"[asr.vad] Silero 不可用: {ex.Message}");
+            _log.Warning($"Silero 不可用: {ex.Message}");
             return new EnergyVadDetector(sampleRate, noiseFloor);
         }
     }

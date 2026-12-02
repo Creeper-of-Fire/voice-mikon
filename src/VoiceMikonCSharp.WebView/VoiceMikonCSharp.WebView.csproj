@@ -41,12 +41,17 @@
   <ItemGroup>
     <!--
       依赖方向（AGENTS.md）：
-        Core → Shell + Engines，Ui → Core + Shell。
-      本项目是新的 UI 层：**只依赖 Core（presenter 契约）+ Shell（Win32 窗口层）**，
+        Core → Shell + Engines，WebView → Core + Shell + Utils。
+      本项目是新的 UI 层：**只依赖 Core（presenter 契约）+ Shell（Win32 窗口层）
+      + Utils（日志 / 路径，叶子）**，
       不依赖 Avalonia，也不依赖旧的 VoiceMikonCSharp.Ui。
     -->
     <ProjectReference Include="..\VoiceMikonCSharp.Core\VoiceMikonCSharp.Core.csproj" />
     <ProjectReference Include="..\VoiceMikonCSharp.Shell\VoiceMikonCSharp.Shell.csproj" />
+    <!--
+      横切：日志 / 路径；Utils 是叶子，不引用任何本项目
+    -->
+    <ProjectReference Include="..\VoiceMikonCSharp.Utils\VoiceMikonCSharp.Utils.csproj" />
   </ItemGroup>
 
   <ItemGroup>

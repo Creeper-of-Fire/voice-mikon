@@ -8,6 +8,7 @@
 
 | 目录 | 授权 | 为什么 |
 |---|---|---|
+| `src/VoiceMikonCSharp.Utils/` | **MIT** | 横切关注点（日志 / 路径），叶子项目（内有 LICENSE） |
 | `src/VoiceMikonCSharp.Core/` `Shell/` `Engines/` `Audio/` | **MIT** | 自有代码，零 OpenType 内容（各目录内有 LICENSE） |
 | `asr/` | **MIT** | 共享 ASR 引擎封装，纯 Python，零主程序依赖 |
 | `python/asr_server/` | **MIT** | 管道壳，自有 |

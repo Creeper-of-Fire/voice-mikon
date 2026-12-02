@@ -17,9 +17,9 @@ Windows 全局语音输入。按一次全局热键（或点一下悬浮球）开
 
 > **许可证（按目录划分，边界与理由见 [`NOTICE.md`](NOTICE.md)）**：
 >
-> - **自有代码 MIT**：`src/VoiceMikonCSharp.Core/` `Shell/` `Engines/` `Audio/`、
->   `asr/`、`python/asr_server/` —— 零 OpenType 内容，各目录内有一份 `LICENSE`
->   （全文见 [`LICENSE-MIT`](LICENSE-MIT)）。
+> - **自有代码 MIT**：`src/VoiceMikonCSharp.Utils/` `src/VoiceMikonCSharp.Core/` `Shell/`
+>   `Engines/` `Audio/`、`asr/`、`python/asr_server/` —— 零 OpenType 内容，各目录内有一份
+>   `LICENSE`（全文见 [`LICENSE-MIT`](LICENSE-MIT)）。
 > - **AGPL-3.0-or-later**：`src/VoiceMikonCSharp.WebView/`（`Static/` 衍生自
 >   [OpenType](https://github.com/ct-jyjntc/opentype-public)，同为 AGPL-3.0）与
 >   `src/VoiceMikonCSharp.App/`；**编译产物 `VoiceMikon.exe` 整体按 AGPL-3.0 分发**
@@ -44,8 +44,9 @@ Windows 全局语音输入。按一次全局热键（或点一下悬浮球）开
 ## 目录结构
 
 ```
+src/VoiceMikonCSharp.Utils/       横切：日志 / 运行时路径（叶子项目，所有项目都引用它）
 src/VoiceMikonCSharp.Shell/       窗口层（WinForms 壳 + 全部 Win32 P/Invoke：透明 / 不激活 / 置顶 / 穿透 / 托盘 / DPI）
-src/VoiceMikonCSharp.Core/        状态机 / 两个 presenter / 注入 / 剪贴板 / 配置 / 路径 / 通知中心
+src/VoiceMikonCSharp.Core/        状态机 / 两个 presenter / 注入 / 剪贴板 / 配置 / 通知中心
 src/VoiceMikonCSharp.Audio/       录音（NAudio WASAPI）/ 设备挑选 / 底噪估计 / 录音留存
 src/VoiceMikonCSharp.Engines/     识别引擎：本地（拉 Python 子进程）/ MiniMax 网络 / VAD / DSP
 src/VoiceMikonCSharp.WebView/     UI 层：WinForms 壳 + WebView2 + 原始 CSS/JS（Static/ 下一字不改）

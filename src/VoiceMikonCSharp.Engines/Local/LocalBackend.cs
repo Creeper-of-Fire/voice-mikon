@@ -1,8 +1,8 @@
 using System;
 using System.Collections.Generic;
-using System.Diagnostics;
 using System.IO;
 using System.Text;
+using VoiceMikonCSharp.Utils;
 
 namespace VoiceMikonCSharp.Engines.Local;
 
@@ -31,6 +31,8 @@ public sealed class LocalBackend : AsrBackendBase, IDisposable
 {
     /// <summary>支持的模型规格。</summary>
     public static readonly string[] SupportedTags = { "0.6B", "1.7B" };
+
+    private static readonly Logger _log = Log.GetLogger("asr");
 
     private readonly string _modelRoot;
     private readonly string? _language;
@@ -161,7 +163,7 @@ public sealed class LocalBackend : AsrBackendBase, IDisposable
         _fatal = false;
         LastFatalError = null;
         double elapsed = response.Elapsed ?? 0.0;
-        Trace.WriteLine($"[asr] 模型加载完成,耗时 {elapsed:F1}s");
+        _log.Info($"模型加载完成,耗时 {elapsed:F1}s");
         return elapsed;
     }
 
@@ -312,7 +314,7 @@ public sealed class LocalBackend : AsrBackendBase, IDisposable
         _fatal = true;
         _ready = false;
         LastFatalError = response.Message;
-        Trace.WriteLine($"[asr] 本地后端进入不健康状态: {response.Message}");
+        _log.Warning($"本地后端进入不健康状态: {response.Message}");
     }
 
     /// <summary>确保子进程已启动并连上管道。</summary>

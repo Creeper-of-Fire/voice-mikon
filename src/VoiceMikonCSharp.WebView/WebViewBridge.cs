@@ -4,7 +4,7 @@ using System.IO;
 using System.Text.Json;
 using System.Threading.Tasks;
 using Microsoft.Web.WebView2.Core;
-using VoiceMikonCSharp.Core;
+using VoiceMikonCSharp.Utils;
 
 namespace VoiceMikonCSharp.WebView;
 

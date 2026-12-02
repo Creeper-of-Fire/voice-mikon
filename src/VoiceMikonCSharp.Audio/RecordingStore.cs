@@ -2,7 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Text;
-using VoiceMikonCSharp.Core;
+using VoiceMikonCSharp.Utils;
 
 namespace VoiceMikonCSharp.Audio;
 
@@ -26,7 +26,7 @@ public static class RecordingStore
     /// <summary>最多保留几个录音文件（超出就把最旧的删掉）。</summary>
     public const int KeepRecordings = 20;
 
-    private static readonly Logger _log = VoiceMikonCSharp.Core.Log.GetLogger("audio.store");
+    private static readonly Logger _log = Log.GetLogger("audio.store");
 
     /// <summary>把音频写成 WAV（int16 单声道，小端）。</summary>
     public static void WriteWav(string path, short[] audio, int sampleRate)

@@ -10,6 +10,13 @@
 
   <ItemGroup>
     <!--
+      横切：日志 / 路径；Utils 是叶子，不引用任何本项目
+    -->
+    <ProjectReference Include="..\VoiceMikonCSharp.Utils\VoiceMikonCSharp.Utils.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!--
       OnnxRuntime：只给 Silero VAD 判定层用（CPU 版就够）。
       上游 Python 版同样只用 onnxruntime 而不是 torch.jit ——
       理由见 Vad/SileroVad.cs 的注释：判定层最轻，却会把 torch 拖进来。

@@ -1,7 +1,7 @@
 using System;
 using System.IO;
 
-namespace VoiceMikonCSharp.Core;
+namespace VoiceMikonCSharp.Utils;
 
 /// <summary>
 /// 运行时路径 —— 全部 portable，跟着项目目录走。
@@ -19,7 +19,7 @@ namespace VoiceMikonCSharp.Core;
 /// </summary>
 public static class Paths
 {
-    /// <summary>项目根目录（源码在 src/VoiceMikonCSharp.Core/ 下时，根 = 上两级）。</summary>
+    /// <summary>项目根目录（源码在 src/VoiceMikonCSharp.Utils/ 下时，根 = 上两级）。</summary>
     public static string ProjectDir { get; } = ResolveProjectDir();
 
     /// <summary>
@@ -139,7 +139,7 @@ public static class Paths
             dir = dir.Parent;
         }
 
-        // 兜底：<项目>/src/VoiceMikonCSharp.Core/bin/Debug/net10.0 → 上三级
+        // 兜底：<项目>/src/VoiceMikonCSharp.Utils/bin/Debug/net10.0 → 上三级
         DirectoryInfo? fallback = new(AppContext.BaseDirectory);
         for (int i = 0; i < 3 && fallback?.Parent is not null; i++)
         {

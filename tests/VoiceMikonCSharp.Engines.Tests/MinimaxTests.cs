@@ -23,13 +23,26 @@ public sealed class MinimaxTests
         }
 
         using var tmp = new TempDir();
-        using var backend = new MinimaxBackend(dataDir: tmp.Path);
 
-        AsrError error = Assert.Throws<AsrError>(() => backend.Load());
+        // 后端自己读 Paths.DataDir（VOICE_MIKON_HOME 可覆盖）——
+        // 这里把它指到临时目录，保证"缺 key"这件事不受本机 data/.env 影响。
+        string? originalHome = Environment.GetEnvironmentVariable("VOICE_MIKON_HOME");
+        try
+        {
+            Environment.SetEnvironmentVariable("VOICE_MIKON_HOME", tmp.Path);
 
-        Assert.Contains("MINIMAX_API_KEY", error.Message);
-        Assert.Contains("data/.env", error.Message);
-        Assert.False(backend.Loaded);
+            using var backend = new MinimaxBackend();
+
+            AsrError error = Assert.Throws<AsrError>(() => backend.Load());
+
+            Assert.Contains("MINIMAX_API_KEY", error.Message);
+            Assert.Contains("data/.env", error.Message);
+            Assert.False(backend.Loaded);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("VOICE_MIKON_HOME", originalHome);
+        }
     }
 
     [Fact]

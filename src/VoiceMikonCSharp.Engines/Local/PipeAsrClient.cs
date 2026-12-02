@@ -5,6 +5,7 @@ using System.IO;
 using System.IO.Pipes;
 using System.Text;
 using System.Text.Json;
+using VoiceMikonCSharp.Utils;
 
 namespace VoiceMikonCSharp.Engines.Local;
 
@@ -75,6 +76,8 @@ public sealed class AsrResponse
 /// </summary>
 public sealed class PipeAsrClient : IDisposable
 {
+    private static readonly Logger _log = Log.GetLogger("asr.pipe");
+
     private readonly string _pipeName;
     private readonly string _pythonExe;
     private readonly string _scriptPath;
@@ -157,7 +160,7 @@ public sealed class PipeAsrClient : IDisposable
         {
             if (e.Data is not null)
             {
-                Trace.WriteLine($"[asr.pipe] python: {e.Data}");
+                _log.Debug($"python: {e.Data}");
             }
         };
         _process.EnableRaisingEvents = true;

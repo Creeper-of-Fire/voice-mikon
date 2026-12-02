@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <RootNamespace>VoiceMikonCSharp.Utils</RootNamespace>
+  </PropertyGroup>
+
+  <!--
+    **叶子项目**：零 ProjectReference / 零 PackageReference。
+
+    这里只放横切关注点 —— 日志（Log）与运行时路径（Paths）。
+    每一层都要用它们，所以它们必须住在依赖图的**最底层**：
+    住在 Core（业务层）里，下游（Engines / Shell）就够不着，
+    只好各自 Trace.WriteLine（Release 下哪都不去）。
+
+    ⚠ 别在这里引用本仓库任何项目 —— 那是把依赖图画成环的最快方式。
+  -->
+
+</Project>

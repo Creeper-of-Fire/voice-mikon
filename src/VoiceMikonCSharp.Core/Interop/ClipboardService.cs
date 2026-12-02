@@ -3,6 +3,7 @@ using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
 using VoiceMikonCSharp.Shell;
+using VoiceMikonCSharp.Utils;
 
 namespace VoiceMikonCSharp.Core.Interop;
 

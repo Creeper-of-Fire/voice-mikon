@@ -1,7 +1,7 @@
 using System;
 using System.Collections.Generic;
-using System.Diagnostics;
 using VoiceMikonCSharp.Engines.Vad;
+using VoiceMikonCSharp.Utils;
 
 namespace VoiceMikonCSharp.Engines.Streaming;
 
@@ -62,6 +62,8 @@ public sealed class SentencePreviewEngine : StreamingEngine
     private int _silenceRun;                          // 连续静音的样本数
     private int _trailingSilence;                     // 句尾连续静音的样本数(切句时裁掉)
     private readonly List<string> _sentences = new();
+
+    private static readonly Logger _log = Log.GetLogger("asr.stream");
 
     /// <param name="engine">底层识别器。</param>
     /// <param name="sampleRate">音频实际采样率。</param>
@@ -310,7 +312,7 @@ public sealed class SentencePreviewEngine : StreamingEngine
         // 之前这条链路上只有 debug,一旦预览零出字,日志一片空白,
         // 分不清是“没识别”还是“识别了没显示”——这两种的修法完全不同。
         // 一句一条,不会刷屏。
-        Trace.WriteLine($"[asr.stream] 预览句 {audio.Length / (double)SampleRate:F1}s: {text}");
+        _log.Info($"预览句 {audio.Length / (double)SampleRate:F1}s: {text}");
         _sentences.Add(text);
         if (notify)
         {
@@ -340,7 +342,7 @@ public sealed class SentencePreviewEngine : StreamingEngine
             // 模型没加载 / 切模型时旧模型被换掉 —— 只跳过这一句。
             // WARNING 级(而不是 debug):这正是“预览零出字”的**第一种**
             // 可能原因,必须肉眼可见;而且只在真出错时才出现,不会刷屏。
-            Trace.WriteLine($"[asr.stream] 分句识别失败: {ex.Message}");
+            _log.Warning($"分句识别失败: {ex.Message}");
             return string.Empty;
         }
     }
@@ -360,7 +362,7 @@ public sealed class SentencePreviewEngine : StreamingEngine
         {
             // 认出来了但推不出去 —— “预览零出字”的**第二种**可能原因。
             // 同样提到 WARNING:能区分“没识别”和“没显示”,比 debug 有用得多。
-            Trace.WriteLine($"[asr.stream] partial 回调异常: {ex.Message}");
+            _log.Warning($"partial 回调异常: {ex.Message}");
         }
     }
 

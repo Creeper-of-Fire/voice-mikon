@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Threading;
+using VoiceMikonCSharp.Utils;
 
 namespace VoiceMikonCSharp.Core.Levels;
 
@@ -64,7 +65,7 @@ public sealed class LevelPump : IDisposable
     /// <summary>电平推送频率：30fps（前端电平条按这个节奏画）。</summary>
     public const double PushInterval = 1.0 / 30.0;
 
-    private static readonly Logger _log = VoiceMikonCSharp.Core.Log.GetLogger("core.levels");
+    private static readonly Logger _log = Log.GetLogger("core.levels");
 
     private readonly object _lock = new();
     private readonly List<Action<LevelFrame>> _listeners = new();

@@ -8,6 +8,7 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using VoiceMikonCSharp.Engines.Dsp;
+using VoiceMikonCSharp.Utils;
 
 namespace VoiceMikonCSharp.Engines.Minimax;
 
@@ -80,7 +81,8 @@ public sealed class MinimaxBackend : AsrBackendBase, IDisposable
     private readonly string _model;
     private readonly string _baseUrl;
     private readonly double _timeout;
-    private readonly string _dataDir;
+
+    private static readonly Logger _log = Log.GetLogger("asr.net");
 
     // 串行锁：一把锁管住这个实例的全部出网请求（见模块 docstring）
     private readonly SemaphoreSlim _lock = new(1, 1);
@@ -95,7 +97,6 @@ public sealed class MinimaxBackend : AsrBackendBase, IDisposable
     /// <param name="baseUrl">端点前缀（国内 .cn / 海外 .io）。</param>
     /// <param name="hotwords">config.json 里配的术语表（**这一路不会注入**，见 <see cref="AsrBackendBase.BuildContext"/>）。</param>
     /// <param name="hotwordsFile">术语表文件路径。</param>
-    /// <param name="dataDir">data 目录（读 .env 用）；null = 用环境变量 VOICE_MIKON_HOME 或程序目录下的 data。</param>
     /// <param name="handler">注入的 HTTP 处理器（测试用：假传输层，全程不联网）。</param>
     /// <param name="timeout">单次请求超时（秒）。</param>
     public MinimaxBackend(
@@ -104,7 +105,6 @@ public sealed class MinimaxBackend : AsrBackendBase, IDisposable
         string baseUrl = DefaultBaseUrl,
         IEnumerable<string>? hotwords = null,
         string? hotwordsFile = null,
-        string? dataDir = null,
         HttpMessageHandler? handler = null,
         double timeout = DefaultTimeout)
         : base(hotwords, hotwordsFile)
@@ -112,7 +112,6 @@ public sealed class MinimaxBackend : AsrBackendBase, IDisposable
         _model = string.IsNullOrEmpty(model) ? DefaultModel : model;
         _baseUrl = (string.IsNullOrEmpty(baseUrl) ? DefaultBaseUrl : baseUrl).TrimEnd('/');
         _timeout = timeout;
-        _dataDir = dataDir ?? ResolveDataDir();
         _apiKey = apiKey;
 
         if (handler is not null)
@@ -143,7 +142,7 @@ public sealed class MinimaxBackend : AsrBackendBase, IDisposable
     /// </summary>
     public override double Load()
     {
-        string key = _apiKey ?? LoadApiKey(_dataDir);
+        string key = _apiKey ?? LoadApiKey(Paths.DataDir);
         key = (key ?? string.Empty).Trim();
         if (key.Length == 0)
         {
@@ -162,7 +161,7 @@ public sealed class MinimaxBackend : AsrBackendBase, IDisposable
         sw.Stop();
 
         // **只报 key 的长度** —— key 本身绝不能进日志。
-        Trace.WriteLine($"[asr.net] MiniMax 后端就绪: {_model} ({_baseUrl}, key 长度 {_apiKey.Length})");
+        _log.Info($"MiniMax 后端就绪: {_model} ({_baseUrl}, key 长度 {_apiKey.Length})");
         return sw.Elapsed.TotalSeconds;
     }
 
@@ -178,7 +177,7 @@ public sealed class MinimaxBackend : AsrBackendBase, IDisposable
             }
             catch (Exception ex)
             {
-                Trace.WriteLine($"[asr.net] 关闭 HTTP 会话失败: {ex.Message}");
+                _log.Warning($"关闭 HTTP 会话失败: {ex.Message}");
             }
         }
 
@@ -238,8 +237,8 @@ public sealed class MinimaxBackend : AsrBackendBase, IDisposable
         string body = PostWithRetry(url, headers, data, files);
         string text = ParseText(body);
         sw.Stop();
-        Trace.WriteLine(
-            $"[asr.net] MiniMax 识别完成 {audio.Length / (double)srcRate:F1}s 音频 / {sw.Elapsed.TotalSeconds:F1}s 耗时: {text}");
+        _log.Info(
+            $"MiniMax 识别完成 {audio.Length / (double)srcRate:F1}s 音频 / {sw.Elapsed.TotalSeconds:F1}s 耗时: {text}");
         return text;
     }
 
@@ -286,7 +285,7 @@ public sealed class MinimaxBackend : AsrBackendBase, IDisposable
                 }
 
                 double delay = RetryDelays[attempt];
-                Trace.WriteLine($"[asr.net] MiniMax 限流(HTTP 429),{delay:F1}s 后重试({attempt + 1}/{RetryDelays.Length})");
+                _log.Warning($"MiniMax 限流(HTTP 429),{delay:F1}s 后重试({attempt + 1}/{RetryDelays.Length})");
                 Thread.Sleep(TimeSpan.FromSeconds(delay));
                 attempt++;
             }
@@ -459,6 +458,10 @@ public sealed class MinimaxBackend : AsrBackendBase, IDisposable
     /// 优先级是有意的：环境变量是**临时通道**（测试换 key、CI 注入），
     /// data/.env 才是**持久真相** —— 用户不用往系统里写任何东西。
     /// 手写的极简解析（键=值、# 注释、容忍引号），不引 dotenv。
+    ///
+    /// <paramref name="dataDir"/>：data 目录；不传就用 <see cref="Paths.DataDir"/>
+    /// （环境变量 VOICE_MIKON_HOME 优先，否则仓库根下的 data/）。
+    /// 传参只是为了测试能指向临时目录。
     /// </summary>
     public static string LoadApiKey(string? dataDir = null)
     {
@@ -470,8 +473,7 @@ public sealed class MinimaxBackend : AsrBackendBase, IDisposable
 
         try
         {
-            string dir = dataDir ?? ResolveDataDir();
-            string envFile = Path.Combine(dir, EnvFileName);
+            string envFile = Path.Combine(dataDir ?? Paths.DataDir, EnvFileName);
             if (!File.Exists(envFile))
             {
                 return string.Empty;
@@ -494,25 +496,10 @@ public sealed class MinimaxBackend : AsrBackendBase, IDisposable
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            Trace.WriteLine($"[asr.net] 读取 {EnvFileName} 失败: {ex.Message}");
+            _log.Warning($"读取 {EnvFileName} 失败: {ex.Message}");
         }
 
         return string.Empty;
-    }
-
-    /// <summary>
-    /// data 目录：环境变量 VOICE_MIKON_HOME 优先，否则程序目录下的 data。
-    /// （portable 约定：数据只落在项目目录内部。）
-    /// </summary>
-    private static string ResolveDataDir()
-    {
-        string? over = Environment.GetEnvironmentVariable("VOICE_MIKON_HOME");
-        if (!string.IsNullOrWhiteSpace(over))
-        {
-            return Path.GetFullPath(Environment.ExpandEnvironmentVariables(over));
-        }
-
-        return Path.Combine(AppContext.BaseDirectory, "data");
     }
 
     /// <summary>释放 HTTP 会话（等同 <see cref="Unload"/>）。</summary>

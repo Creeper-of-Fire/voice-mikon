@@ -13,6 +13,7 @@
     <Project Path="src/VoiceMikonCSharp.Core/VoiceMikonCSharp.Core.csproj" />
     <Project Path="src/VoiceMikonCSharp.Engines/VoiceMikonCSharp.Engines.csproj" />
     <Project Path="src/VoiceMikonCSharp.Shell/VoiceMikonCSharp.Shell.csproj" />
+    <Project Path="src/VoiceMikonCSharp.Utils/VoiceMikonCSharp.Utils.csproj" />
     <Project Path="src/VoiceMikonCSharp.WebView/VoiceMikonCSharp.WebView.csproj" />
   </Folder>
   <Folder Name="/tests/">

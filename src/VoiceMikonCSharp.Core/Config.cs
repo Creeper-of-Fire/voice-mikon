@@ -4,6 +4,7 @@ using System.IO;
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using VoiceMikonCSharp.Core.Presentation;
+using VoiceMikonCSharp.Utils;
 
 namespace VoiceMikonCSharp.Core;
 
@@ -75,7 +76,7 @@ public sealed class Config : IPanelConfig
     //   energy  能量域判定（底噪估计 + 滞回门）—— Silero 不可用时的降级路径
     public static readonly string[] PreviewVadModes = { "silero", "energy" };
 
-    private static readonly Logger _log = VoiceMikonCSharp.Core.Log.GetLogger("config");
+    private static readonly Logger _log = Log.GetLogger("config");
 
     // ---- 热键与模型
     public string Hotkey { get; set; } = "ctrl+alt+space";

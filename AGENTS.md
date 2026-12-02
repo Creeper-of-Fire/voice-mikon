@@ -1,7 +1,7 @@
-# voice-mikon-csharp
+# voice-mikon（master = C# 版）
 
-[voice-mikon](../voice-mikon/)（Python + pywebview）的 **C# / Avalonia 11 / .NET 10 重写**。
-Windows 全局语音输入：按热键说话 → 文字注入光标处。
+Windows 全局语音输入：按热键说话 → 文字注入光标处。本分支是 **C# / .NET 10 / WebView2** 实现；
+`python` 分支是上一代 Python 实现（视觉 / 配置 / 行为口径的参照）；`asr-base` 是两条线的共同祖先。
 
 功能已经做完了。本文件是**这个仓库的规矩** —— 每轮 AI 开工前先读它。
 要改 UI 先看 [`docs/core-api.md`](docs/core-api.md)（presenter 契约）；
@@ -21,8 +21,8 @@ portable 约定（运行时数据只进项目内的 `data/`）见上级目录 `.
    （为什么：那些 CSS 里每个值旁边都注着"为什么"，是用户天天在用的界面；
    自己另定一套就是凭感觉改用户的东西。拿不准的值去查 CSS，不是凭感觉写。）
 3. **pywebview 的 workaround 不搬**：Python 版里"因为 pywebview / WebView2 限制才这么做"的，
-   在 Avalonia 下用**最直接的方式**达成同样的目的。
-   （为什么：那些 workaround 是为 WebView2 服务的，搬过来只会变成没用的复杂度。）
+   在 WinForms 壳 + WebView2 下用**最直接的方式**达成同样的目的。
+   （为什么：那些 workaround 是为 pywebview 的 `start()` 生命周期服务的，搬过来只会变成没用的复杂度。）
 4. **不碰桌面**：测试不注入输入 / 不抢焦点 / 不写剪贴板 / 不注册热键 / 不弹窗 /
    不占麦克风。**只为有对错规范的逻辑写测试，不用测试锚定行为。**
    （为什么：用户是唯一用户，天天在用 —— 真实使用就是端到端验证。）

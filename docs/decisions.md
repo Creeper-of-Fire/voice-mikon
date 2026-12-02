@@ -354,12 +354,23 @@
 - **为什么**：高度一变（文字条出现/变长），球就会在屏幕上跑位。
 - **现状**：`WebView/Placement.cs`（`OrbWindowPosition` 收 `winW` / `winH` / `insetY` / `orbSize`）
 
-### D-39 `csharp` 与 `master` 无共同祖先，功能差异要逐项核对
+### D-39 两条线同根：`master`（C#）与 `python` 的共同祖先是 `asr-base`
 
-- **结论**：`csharp` 是**独立根提交**（`f6795e1c`），与 `master` **无共同祖先**。
-  所以 **`git log csharp..master` 会列出 master 的全部历史** ——
-  做功能差异对比**不能依赖 git log**，必须逐项比对。
-- **为什么**：master 是 Python 版、`csharp` 是 C# 重写，两条线各自生长，不是"同一仓库的演进"。
+- **结论**：`master` 和 `python` 都从 `asr-base`（只有 `asr/` 的 init 提交）长出来。
+  `git log python..master` / `git log master..python` **可以直接用**；
+  `git diff python master -- asr/ src/voice_mikon/engines/ python/asr_server/`
+  能看到同一份 ASR 在两边分道扬镳之后各自长成了什么样。
+- **历史**：2026-12-02 之前两条线**无共同祖先**（各自独立 init），做功能差异对比
+  不能依赖 `git log`。后来用 `git filter-repo` 重写了历史：造出 `asr-base`，
+  把 `python` 分支的 `asr/` 路径在"改名 engines/"那一步搬进包、把 `master` 的
+  `asr_server.py` 从手抄副本改成 import 共享 `asr/`。重写前的原样留在
+  `backup/master` / `backup/csharp`（回滚锚点，确认无误后可删）。
+- **`asr/` 在两边的去向**：
+  - `python` 分支：`asr/` 在「asr/ 改名 engines/」那一步被搬进 `src/voice_mikon/engines/`，
+    之后独立演进（加了 `base.py` / `streaming.py` / `vad.py` / `minimax.py` 等）。
+  - `master`（C#）：`asr/` 一直在仓库根，`python/asr_server/asr_server.py` 直接 import；
+    本分支在它上面多了两处演进（`load()` 先查本地权重目录、`transcribe()` 加 `context`），
+    这两处 Python 版后来也长出来了，可以 merge 回去。
 - **已完成**：原待核对的 4 条行为差异（`等键提示` 多层文案 / `注入改等松键策略` /
   `识别完成瞬间即用最终文本更新预览位` / `面板推送走 snake_case + 就绪时补推全量`）
   **已全部落地** —— 分别在 `Core/Presentation/VoiceBarPresenter.cs`、

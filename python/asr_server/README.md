@@ -34,7 +34,8 @@ python python/asr_server/asr_server.py --pipe voice-mikon-csharp-asr-1234-abcdef
 - `qwen-asr`（官方包 `qwen-asr`，内含 `Qwen3ASRModel`）
 - `numpy`（torch 的依赖，脚本用它在识别时把 int16 转成 float32）
 
-> ⚠ **不要用 `voice-mikon` 的 venv 跑本脚本** —— 那是另一个工程的依赖环境。
+> ⚠ **不要用 `python` 分支那套 venv 跑本脚本** —— 那是 Python 版主程序的依赖环境，
+> 装的东西和这里不一样（那边还拖 pywebview / pystray 等）。
 > 本脚本用**系统 python**（`C# 侧默认就是系统 python`，可用环境变量 `VOICE_MIKON_CSHARP_PYTHON` 覆盖）。
 
 ### mock 模式（测试用）

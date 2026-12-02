@@ -8,6 +8,10 @@ obj/
 ## AOT 发布产物
 publish/
 
+## Python 字节码
+__pycache__/
+*.pyc
+
 ## 本地实验产物
 *.log
 TestResults/

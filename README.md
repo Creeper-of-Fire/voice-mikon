@@ -207,7 +207,7 @@ NAudio 没有"全局设备索引"这个概念，硬凑一张映射表反而更�
 ## 构建
 
 ```
-dotnet build VoiceMikonCSharp.sln -c Release
+dotnet build VoiceMikonCSharp.slnx -c Release
 dotnet publish src/VoiceMikonCSharp.App -c Release -r win-x64
 ```
 

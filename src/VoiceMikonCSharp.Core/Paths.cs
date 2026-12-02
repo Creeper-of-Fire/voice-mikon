@@ -122,7 +122,7 @@ public static class Paths
     }
 
     /// <summary>
-    /// 往上找项目根：先找带 VoiceMikonCSharp.sln 的目录（那是仓库根），
+    /// 往上找项目根：找带 VoiceMikonCSharp.slnx 的目录（那是仓库根），
     /// 找不到就退回"程序目录往上三级"（bin/Debug/net10.0 → 项目目录）。
     /// </summary>
     private static string ResolveProjectDir()
@@ -131,7 +131,7 @@ public static class Paths
 
         while (dir is not null)
         {
-            if (File.Exists(Path.Combine(dir.FullName, "VoiceMikonCSharp.sln")))
+            if (File.Exists(Path.Combine(dir.FullName, "VoiceMikonCSharp.slnx")))
             {
                 return dir.FullName;
             }

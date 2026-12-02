@@ -571,9 +571,10 @@ WPF 的能力在 §3.1 已实测确认。但**用它重写胶囊会重蹈 Avalon
 |---|---|
 | **本轮修掉的三个真机缺陷（鼠标穿透 / 托盘图标 / 面板位置）** | **§4.5** |
 | 运行指标实测（同机对比） | §4.2 |
-| Avalonia 窗口层怎么做的（含自绘根因） | `archive/docs/feasibility.md`、`docs/k4a-ui.md`、`docs/k4b-shell.md` |
+| Avalonia 窗口层怎么做的（含自绘根因） | `archive/docs/feasibility.md`、`archive/tasks/k4a-ui.md`、`archive/tasks/k4b-shell.md` |
 | presenter 契约（UI 层的权威接口） | `docs/core-api.md` |
-| C# 各阶段过程记录 | `docs/k1-core-audio.md` … `docs/k7-qr-scanner.md` |
+| C# 各阶段过程记录（冻结，**别当依据**） | `archive/tasks/k1-core-audio.md` … `archive/tasks/k7-qr-scanner.md` |
+| 当前实现为什么这么定 | `docs/decisions.md` |
 | 本仓库规矩（四条原则 + 业务规矩） | `AGENTS.md` |
 | Python master 版的 UI 契约 | `../voice-mikon/AGENTS.md`（另一个分支） |
 | WebView2 桥接契约 | `src/VoiceMikonCSharp.WebView/Static/bridge.js` |

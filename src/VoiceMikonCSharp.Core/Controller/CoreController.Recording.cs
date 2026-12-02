@@ -131,7 +131,7 @@ public sealed partial class CoreController
 
         // 单次录音上限（config.max_duration）：到点自动停。
         // ⚠ Python 版**没有**实现这条（配置项存在但控制器不认）——
-        // 详见 docs/k3-controller.md 疑问 #3。
+        // C# 版补了定时器，理由见 docs/decisions.md D-21。
         StartMaxDurationTimer();
 
         return new CommandResult(true, string.Empty, "开始录音");

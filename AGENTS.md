@@ -5,7 +5,7 @@ Windows 全局语音输入：按热键说话 → 文字注入光标处。
 
 功能已经做完了。本文件是**这个仓库的规矩** —— 每轮 AI 开工前先读它。
 要改 UI 先看 [`docs/core-api.md`](docs/core-api.md)（presenter 契约）；
-想知道某个设计当初为什么这么定，去 [`docs/`](docs/) 翻对应阶段的过程记录（k1–k5）。
+想知道某个设计当初为什么这么定，看 [`docs/decisions.md`](docs/decisions.md)（决策台账）。
 
 portable 约定（运行时数据只进项目内的 `data/`）见上级目录 `../AGENTS.md`。
 
@@ -235,15 +235,11 @@ VoiceMikonCSharp.App        → Core + Audio + Engines + Shell + WebView   ← �
 | 文件 | 内容 |
 |---|---|
 | [`docs/core-api.md`](docs/core-api.md) | **presenter 契约**：事件 / mode 枚举 / payload / dwell 表 / 动作 / 线程模型 |
-| [`docs/k1-core-audio.md`](docs/k1-core-audio.md) | 核心层：基础设施 + Win32 互操作 + 音频层 |
-| [`docs/k2-engines.md`](docs/k2-engines.md) | 识别引擎层 + 本地推理 Python IPC |
-| [`docs/k3-controller.md`](docs/k3-controller.md) | 状态机 + 编排 + presenter + headless 入口 |
-| [`docs/k4a-ui.md`](docs/k4a-ui.md) | 胶囊 UI 接上真实状态机 + 正式 GUI 入口 |
-| [`docs/k4b-shell.md`](docs/k4b-shell.md) | 拖拽 / 摆位 / 位置记忆 / 托盘 / 退出重启 / 右键菜单 |
-| [`docs/k5-panel.md`](docs/k5-panel.md) | 设置面板：PanelPresenter + PanelWindow |
-| [`docs/k7-qr-scanner.md`](docs/k7-qr-scanner.md) | 附属工具：二维码扫描（C# 独立进程）+ 球菜单入口 |
+| [`docs/decisions.md`](docs/decisions.md) | **决策台账**：当前实现为什么这么定 / 已知缺口 / 已失效的结论 |
 | [`python/asr_server/README.md`](python/asr_server/README.md) | 本地推理子进程的 IPC 协议定稿 |
+| [`archive/tasks/`](archive/tasks/) | k1–k7 各阶段**过程记录** + UI 技术栈选型交接（冻结） |
 | [`archive/`](archive/) | 2026-11-23 的可行性验证（**冻结**，不是设计参考） |
 
-k1–k5 是**过程记录**，写的是"这一阶段当时怎么做的、为什么" ——
-现状以代码和本文件为准。
+**现状以代码和本文件为准**；「为什么这么定」查 `docs/decisions.md`。
+不要去 `archive/tasks/` 翻过程记录找依据 —— 那里的疑问编号会随文件增删漂移
+（代码注释曾因此指错条目，现已改成指向 `decisions.md`）。

@@ -11,6 +11,9 @@
 > 它们是 Win32 / Avalonia 层的事实，与 UI 设计无关。窗口层代码的提炼版在仓库根的
 > `src/VmNext.Shell/`，本目录保留的是验证当时的原样。
 >
+> [`tasks/`](tasks/) 是 C# 重写各阶段（K1–K7）的**过程记录**，同样冻结 ——
+> 想查"为什么这么定"请看 [`../docs/decisions.md`](../docs/decisions.md)。
+>
 > 解决方案已改名为 `Feasibility.sln`（与正式项目的 `VmNext.sln` 区分）。
 > 下面"怎么跑"里的命令在本目录（`archive/`）下执行。
 

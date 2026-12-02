@@ -206,9 +206,9 @@ VoiceMikonCSharp.App        → Core + Audio + Engines + Shell + WebView   ← �
   透明 / 裁形那套纠缠。附属工具坏也只坏自己。
 - **工具不继承主程序的"规矩"**：比如剪贴板 owner 窗口那条（`ClipboardService`）是
   主程序的需要；工具是独立进程，`Clipboard.SetText` 就够。
-- **附属工具在 `VoiceMikonCSharp.sln` 的 `companions` solution folder 里**（它不是主程序的一部分，
+- **附属工具在 `VoiceMikonCSharp.slnx` 的 `companions` solution folder 里**（它不是主程序的一部分，
   但**要在同一个 sln 里** —— sln 外的项目拿不到 sln 的配置映射，
-  `dotnet build VoiceMikonCSharp.sln -c Release` 会拿 Debug 产物去复制）。
+  `dotnet build VoiceMikonCSharp.slnx -c Release` 会拿 Debug 产物去复制）。
   它的测试项目也在 sln 里（`tests/VoiceMikonCSharp.Companions.Tests`）。
 
 ### presenter 契约（改 UI 先看这个）

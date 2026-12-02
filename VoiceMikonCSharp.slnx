@@ -1,0 +1,26 @@
+<Solution>
+  <Configurations>
+    <Platform Name="Any CPU" />
+    <Platform Name="x64" />
+    <Platform Name="x86" />
+  </Configurations>
+  <Folder Name="/companions/">
+    <Project Path="companions/QrScanner/QrScanner.csproj" />
+  </Folder>
+  <Folder Name="/src/">
+    <Project Path="src/VoiceMikonCSharp.App/VoiceMikonCSharp.App.csproj" />
+    <Project Path="src/VoiceMikonCSharp.Audio/VoiceMikonCSharp.Audio.csproj" />
+    <Project Path="src/VoiceMikonCSharp.Core/VoiceMikonCSharp.Core.csproj" />
+    <Project Path="src/VoiceMikonCSharp.Engines/VoiceMikonCSharp.Engines.csproj" />
+    <Project Path="src/VoiceMikonCSharp.Shell/VoiceMikonCSharp.Shell.csproj" />
+    <Project Path="src/VoiceMikonCSharp.WebView/VoiceMikonCSharp.WebView.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/VoiceMikonCSharp.Audio.Tests/VoiceMikonCSharp.Audio.Tests.csproj" />
+    <Project Path="tests/VoiceMikonCSharp.Companions.Tests/VoiceMikonCSharp.Companions.Tests.csproj" />
+    <Project Path="tests/VoiceMikonCSharp.Core.Tests/VoiceMikonCSharp.Core.Tests.csproj" />
+    <Project Path="tests/VoiceMikonCSharp.Engines.Tests/VoiceMikonCSharp.Engines.Tests.csproj" />
+    <Project Path="tests/VoiceMikonCSharp.TokenCheck/VoiceMikonCSharp.TokenCheck.csproj" />
+    <Project Path="tests/VoiceMikonCSharp.WebView.Tests/VoiceMikonCSharp.WebView.Tests.csproj" />
+  </Folder>
+</Solution>

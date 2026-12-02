@@ -4,7 +4,9 @@ version = "0.1.0"
 edition = "2021"
 rust-version = "1.89"
 description = "Voice Mikon的启动壳 —— 让真正跑 Python 的那个进程映像名是 VoiceMikon.exe"
-license = "AGPL-3.0-or-later"
+# 这个壳的源码是自有的(MIT,见本目录 LICENSE);但**发行包整体**按
+# AGPL-3.0-or-later 分发(含 host/static 的 OpenType 衍生内容),见 NOTICE.md §1。
+license = "MIT"
 publish = false
 build = "build.rs"
 

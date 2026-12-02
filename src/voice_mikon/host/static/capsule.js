@@ -2,20 +2,23 @@
  *
  * 纯原生 JS：零 npm、零框架、零 CDN、零外部字体/图标请求，离线可用。
  *
- * 胶囊的**外观**(胶囊形状 / 按钮 / 阶段切换)**移植自 OpenType**
- * (https://github.com/ct-jyjntc/opentype-public) 的
- * ``src/renderer/floating-bar.tsx`` —— AGPL-3.0。
- * 本项目整体按 AGPL-3.0-or-later 发布(见 LICENSE)。
+ * 授权:**本文件整体按 AGPL-3.0-or-later**(见仓库根目录 LICENSE 与 NOTICE.md §1)。
  *
- * 与移植版的差异(适配改动,不是照抄):
- *   - **波形是本项目自有的,不是 OpenType 的**:按 MiniMax Code 的
- *     ``asr-volume-bars`` 规格做**滚动电平条**(13 根定宽小条,从右往左
- *     滚、三槽轮转、带过渡插值)。用户最初就定了"音量条保持 MiniMax
- *     Code 规格,其他随便学 OpenType" —— 波形区曾经被"移植 OpenType"
+ * 搬自 OpenType(AGPL-3.0,https://github.com/ct-jyjntc/opentype-public,
+ * 取自其 ``src/renderer/floating-bar.tsx``)的部分:
+ *   - 阶段 class 的切换逻辑(recording / processing / done / error /
+ *     warning / cancelled —— 与 OpenType 一致)。
+ *
+ * 本项目自有的部分:
+ *   - 波形:按 MiniMax Code 的 ``asr-volume-bars`` 规格做**滚动电平条**
+ *     (13 根定宽小条,从右往左滚、三槽轮转、带过渡插值)——
+ *     **不是** OpenType 的 9 根固定对称包络。用户最初就定了"音量条保持
+ *     MiniMax Code 规格,其他随便学 OpenType",波形区曾经被"移植 OpenType"
  *     的指令波及,现在修回来(旧面板时代就是这么做的,见 a1a3ea2)。
- *   - 计时是本项目自有的(OpenType 的胶囊没有计时)。
+ *   - 计时(OpenType 的胶囊没有计时)。
  *   - 图标用内联 SVG(Lucide 的 X / Check / Info / LoaderCircle),
  *     不用 unicode 字符凑合。
+ *   - 悬浮球 / 球菜单 / 拖拽 / 桥接契约的实现。
  *
  * 桥接契约（唯一权威来源 ../BRIDGE.md），方法名必须逐字一致，不得增删改名：
  *   Python → JS : window.__capsule.setMode / setLevels / setElapsed

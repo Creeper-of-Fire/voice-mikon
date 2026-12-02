@@ -1,20 +1,27 @@
 /* voice-mikon 语音输入面板样式
  *
- * 视觉实现**移植自 OpenType** 的 ``src/renderer/app.css``
- * (AGPL-3.0,https://github.com/ct-jyjntc/opentype-public)。
- * 本项目整体按 AGPL-3.0-or-later 发布(见仓库根目录 LICENSE)。
- * (录音胶囊那边是同一套设计语言的另一处移植,见 capsule.css。)
+ * 授权:**本文件整体按 AGPL-3.0-or-later**(见仓库根目录 LICENSE 与 NOTICE.md §1)。
  *
- * 移植了什么:
- *   - 设计 token 整段搬过来:颜色、圆角、阴影、字体栈。
+ * 搬自 OpenType(AGPL-3.0,https://github.com/ct-jyjntc/opentype-public,
+ * 取自其 ``src/renderer/app.css``)的部分:
+ *   - ``:root`` 设计 token 整段:颜色、圆角、阴影、字体栈。
  *     浅色用它的 ``:root`` 那套,深色用它的 ``:root[data-theme='dark']`` 那套。
- *   - 按钮语言:底色 card、描边 line、圆角 10px(通用 button)/
- *     9px(icon-button、tabs 项)、hover 走 hover 色、
- *     focus 走 accent 描边(它的 ``button`` / ``button.primary`` 规则)。
+ *   - 按钮语言:底色 card、描边 line、hover 走 hover 色、
+ *     focus 走 accent 描边(它的 ``button`` / ``button.primary`` 规则);
+ *     圆角本地调成 10px(通用 button)/ 9px(icon-button、tabs 项),
+ *     OpenType 原版是 7px。
  *   - 分段控件沿用它的 ``.tabs`` 写法:轨道是 nav 底色,
- *     选中项是 card 底色 + 一层 shadow(见 app.css 的 .tabs)。
+ *     选中项是 card 底色 + 一层 shadow(见 app.css 的 .tabs);
+ *     本项目里它叫 ``.seg``。
+ *   - ``.switch`` 开关。
  *   - 热键沿用它的 ``kbd`` 写法:描边 + 底部一条同色投影 + 圆角 7px。
  *   - 状态点沿用它 answer-card 标题栏的写法:实心点 + 一圈 soft 色光晕。
+ *
+ * 本项目自有的部分:
+ *   - 面板布局(标题栏 + 状态区 + 配置行 + 页脚的紧凑结构,不加装饰性元素)。
+ *   - 选项行的排布与间距(``.option-row``)—— 分段控件本身(``.seg``)是搬的,
+ *     摆放与间距是自有的。
+ *   - 提示语级别配色(状态区 / 健康度 / 提示语的级别区分)。
  *
  * 两处本地适配(不是原样照抄):
  *   1. 主题走 **data-theme 属性 + 媒体查询兜底** —— OpenType 用
@@ -30,8 +37,6 @@
  *      (panel.py 的 ``theme_background_color()`` 只管建窗瞬间的底色。)
  *   2. 字号整体压小一档(正文 13px / 辅助 12px):面板只有 320px 宽,
  *      OpenType 的 14px/16px 在这里太挤。
- *
- * 布局保持"标题栏 + 状态区 + 配置行 + 页脚"的紧凑结构,不加装饰性元素。
  *
  * 面板窗口**不是透明窗口**(background_color 是实色),所以可以用阴影 ——
  * 胶囊那边不行:透明窗口上 box-shadow 会渲染成一条灰带(见 capsule.css)。

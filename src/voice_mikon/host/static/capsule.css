@@ -1,10 +1,29 @@
 /* voice-mikon 录音胶囊样式
  *
- * 视觉实现**移植自 OpenType** 的 ``src/renderer/floating-bar.css``
- * (AGPL-3.0,https://github.com/ct-jyjntc/opentype-public)。
- * 本项目整体按 AGPL-3.0-or-later 发布(见仓库根目录 LICENSE)。
+ * 授权:**本文件整体按 AGPL-3.0-or-later**(见仓库根目录 LICENSE 与 NOTICE.md §1)。
  *
- * 移植了三处本地适配(不是原样照抄):
+ * 搬自 OpenType(AGPL-3.0,https://github.com/ct-jyjntc/opentype-public,
+ * 取自其 ``src/renderer/floating-bar.css`` 与 ``app.css``)的部分:
+ *   - ``.recording-pill`` 的结构与尺寸链:flex 布局、gap 8px、height 40px、
+ *     padding 4px、radius 999px。
+ *   - ``.bar-*`` 系列的尺寸与配色。
+ *   - ``.done`` / ``.error`` / ``.warning`` 三个阶段态的切换样式。
+ *   - ``@keyframes bar-spin``。
+ *   - ``:root`` 的 token 块。
+ *
+ * 本项目自有的部分:
+ *   - 上方的"文字条"(OpenType 把状态文字放在胶囊里,这里是独立一条;
+ *     配色与描边沿用它的设计语言)。
+ *   - 悬浮球、球菜单、球操作提示。
+ *   - 波形:按 MiniMax Code 的 ``asr-volume-bars`` 规格做 13 根**滚动电平条**
+ *     (从右往左滚),**不是** OpenType 的 9 根固定对称包络 —— 用户最初就定了
+ *     "音量条保持 MiniMax Code 规格,其他随便学 OpenType",波形区曾被
+ *     "移植 OpenType"波及,已修回。
+ *   - 录音计时(OpenType 的胶囊没有计时)。
+ *   - 胶囊形变过渡(展开 / 收回的插值)。
+ *   - 三档主题(跟随系统 / 白天 / 黑夜)。
+ *
+ * 搬运之后做的本地适配(不是原样照抄):
  *   1. 胶囊的拖动**自己实现**(而且只有「自定义」位置模式才允许)
  *      → 去掉了 ``-webkit-app-region: drag``:那个是给浏览器托管的
  *      拖动用的,而我们要自己把位置发给 Python 摆窗口。
@@ -14,10 +33,6 @@
  *   3. 胶囊宽度保持 fit-content(和 OpenType 一致):曾给过
  *      ``min-width: 280px``,但内容(✕+波形+计时+✓)只有约 190px,
  *      多出的空隙全堆在 ✓ 右侧,视觉上右截空了一大段 —— 已去掉。
- *   4. **波形不是 OpenType 的**:OpenType 用 9 根固定对称包络,这里按
- *      MiniMax Code 的 ``asr-volume-bars`` 规格做 13 根**滚动电平条**
- *      (从右往左滚)。用户最初就定了"音量条保持 MiniMax Code 规格,
- *      其他随便学 OpenType" —— 波形区曾被"移植 OpenType"波及,已修回。
  *
  * 两条硬规矩(都是透明窗口踩出来的):
  *   1. 不写 box-shadow / backdrop-filter —— 在透明窗口上它们会渲染成
@@ -35,9 +50,6 @@
  * ⚠️ 这里**不设** ``color-scheme``:透明窗口的 html/body 背景都是
  * transparent,canvas 跟着根元素走 —— 声明了 color-scheme 反而可能让
  * 浏览器给 canvas 刷一层不透明底色,透明就废了(见 capsule.py 的说明)。
- *
- * 上方的"文字条"是本项目自有的(OpenType 把状态文字放在胶囊里),
- * 但配色与描边沿用它的设计语言。
  */
 
 :root {

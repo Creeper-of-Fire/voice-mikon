@@ -7,9 +7,17 @@ Windows 全局语音输入法 + 小工具集合。
 > 名字为什么叫 voice-mikon?见文末[附录](#附录为什么叫voicemikon) ——
 > 一句话:みこーん!
 
-> **许可证:AGPL-3.0-or-later**。录音胶囊的样式与波形算法移植自
-> [OpenType](https://github.com/ct-jyjntc/opentype-public)(同为 AGPL-3.0),
-> 见 [`LICENSE`](LICENSE)。
+> **许可证:按目录分授权,完整说明见 [`NOTICE.md`](NOTICE.md)。**
+> - 自有代码 **MIT**:`src/voice_mikon/{core,audio,engines,apps,win32}/`、
+>   `src/voice_mikon/` 根目录散文件(`config.py` `paths.py` `logging_setup.py`
+>   `notify.py` `__init__.py` `__main__.py`)、`launcher/`、`scripts/`
+>   —— 全文见 [`LICENSE-MIT`](LICENSE-MIT),各包目录内也各有一份 LICENSE。
+> - `src/voice_mikon/host/` **AGPL-3.0-or-later**:其 `static/` 衍生自
+>   [OpenType](https://github.com/ct-jyjntc/opentype-public)(同为 AGPL-3.0),
+>   见 [`LICENSE`](LICENSE)。
+> - **打包产物**(pyinstaller / 发行包)整体按 **AGPL-3.0-or-later** 分发。
+> - `companions/qr_scanner/` 是独立工具(零 import、独立进程),**MIT**,
+>   见其目录内 LICENSE —— 它不继承主程序的 AGPL。
 
 ## 这是什么
 

@@ -27,6 +27,15 @@ public sealed class AppOptions
     public string? ConfigPath { get; set; }
 
     /// <summary>
+    /// **测试用**回放模式：拿这个 WAV 文件代替麦克风；null = 用真麦克风（行为完全不变）。
+    ///
+    /// 夜里跑自动化测试不能占用户的麦克风（人在睡觉，环境里也录不到内容），但要验
+    /// "文字条真的显示出来"就必须有预览文本 —— 预览文本要靠识别后端对真实音频出字。
+    /// 传了它，装配层改用 <c>FileReplayRecorder</c> 按**真实时序**把文件喂进 Core。
+    /// </summary>
+    public string? ReplayPath { get; set; }
+
+    /// <summary>
     /// 本地后端走 mock 模式（不加载真模型）。
     ///
     /// ⚠ **本次新增的开关**（Python 版没有）：自检/测试不能加载真模型 ——
@@ -108,6 +117,14 @@ public sealed class AppOptions
 
                     break;
 
+                case "--replay":
+                    if (!string.IsNullOrWhiteSpace(value))
+                    {
+                        options.ReplayPath = value;
+                    }
+
+                    break;
+
                 case "--mock":
                     options.Mock = true;
                     break;
@@ -123,5 +140,5 @@ public sealed class AppOptions
 
     /// <summary>这些开关的值在下一个参数里（而不是紧跟的等号后）。</summary>
     private static bool NeedsValue(string key)
-        => key is "--timeout" or "--backend" or "--config";
+        => key is "--timeout" or "--backend" or "--config" or "--replay";
 }

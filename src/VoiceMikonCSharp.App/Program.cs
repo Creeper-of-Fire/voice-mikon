@@ -41,6 +41,7 @@ namespace VoiceMikonCSharp.App;
 /// <item><c>--backend minimax|local</c>：覆盖配置里的后端</item>
 /// <item><c>--config &lt;路径&gt;</c>：覆盖配置文件路径</item>
 /// <item><c>--mock</c>：本地后端走 mock 模式（**不加载真模型**）</item>
+/// <item><c>--replay &lt;wav路径&gt;</c>：**测试用** —— 拿 WAV 文件代替麦克风按真实时序回放</item>
 /// </list>
 /// </summary>
 public static class Program

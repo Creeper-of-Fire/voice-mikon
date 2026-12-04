@@ -73,6 +73,24 @@ public sealed class AppHost : IDisposable
         _injector = new Injector(Clipboard);
 
         // ---- 4) controller ----
+        // 回放模式（--replay，测试用）下**不碰麦克风**：探测会真的开采集流占住音频端点
+        // （每个候选设备 2 秒），夜里跑测试不该动用户的麦克风。留存也关掉 —— 回放的是
+        // 同一段音频，再存一遍只会污染 data/recordings/，还会触发轮转删掉用户真正的录音。
+        // 不传 --replay 时这两项与原来一字不差。
+        bool replay = ReplayMode;
+        if (replay)
+        {
+            if (!File.Exists(Options.ReplayPath!))
+            {
+                // 不静默：路径写错要在启动时就看得见（真到录音那一轮还会再抛一次）。
+                _log.Error($"--replay 指定的文件不存在: {Options.ReplayPath}(回放模式不会回落到麦克风)");
+            }
+            else
+            {
+                _log.Info($"回放模式: 用 {Options.ReplayPath} 代替麦克风(不探测音频设备)");
+            }
+        }
+
         Controller = new CoreController(
             config,
             backendFactory: MakeBackend,
@@ -80,8 +98,8 @@ public sealed class AppHost : IDisposable
             injector: (text, hwnd, restore, trailingSpace) =>
                 _injector.PasteText(text, hwnd, restore, trailingSpace),
             notifier: Notifier,
-            recordingSaver: (audio, rate) => RecordingStore.SaveRecording(audio, rate),
-            micProbe: ProbeMic,
+            recordingSaver: replay ? null : (audio, rate) => RecordingStore.SaveRecording(audio, rate),
+            micProbe: replay ? null : ProbeMic,
             clipboard: Clipboard);
 
         // ---- 5) presenter ----
@@ -262,7 +280,19 @@ public sealed class AppHost : IDisposable
 
     /// <summary>造一个录音器（Core 只认接口，具体设备在这里接进去）。</summary>
     private IRecorder MakeRecorder(int? device)
-        => new RecorderAdapter(new Recorder(device, Config.SampleRate));
+    {
+        if (ReplayMode)
+        {
+            // 测试用的回放器：按真实时序把 WAV 喂进 Core（块粒度与真录音器一致）。
+            // **不回落**：文件不存在 / 格式不对就抛，由控制器报错通知 —— 绝不偷偷改用麦克风。
+            return new FileReplayRecorder(Options.ReplayPath!);
+        }
+
+        return new RecorderAdapter(new Recorder(device, Config.SampleRate));
+    }
+
+    /// <summary>是否回放模式（--replay，测试用）。</summary>
+    private bool ReplayMode => !string.IsNullOrWhiteSpace(Options.ReplayPath);
 
     /// <summary>探测麦克风（后台线程里跑，探测要 2 秒）。</summary>
     private (int? Index, string Description) ProbeMic()

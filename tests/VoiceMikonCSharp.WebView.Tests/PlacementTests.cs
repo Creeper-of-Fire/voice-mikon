@@ -272,4 +272,69 @@ public class PlacementTests
         Assert.Equal(100, orbX1);
         Assert.Equal(50, orbY1);
     }
+
+    // ==================== 尺寸与 scale 必须同屏（回归） ====================
+    //
+    // 实机基线：data/config.json 的 orb.geometry = "720,1538"、orb.monitor = "\\.\DISPLAY2"。
+    // DISPLAY2（副屏）work area = (-1440, 0)-(0, 2488)、缩放 1.5；
+    // 主屏 DISPLAY1 缩放 1.75 → 窗口在主屏上的物理尺寸是 896×455。
+
+    /// <summary>副屏 DISPLAY2 的工作区：(-1440, 0) 起、1440×2488。</summary>
+    private static NativeMethods.RECT Display2WorkArea() => WorkArea(-1440, 0, 1440, 2488);
+
+    /// <summary>
+    /// 回归：窗口尺寸与 <c>scale</c> **同属目标屏**时，球落回记住的位置。
+    ///
+    /// <para>目标屏缩放 1.5 → 窗口逻辑尺寸 512×260 换成物理尺寸 768×390：
+    /// 窗口应在 (-714, 1992)、球左上角应在 (-360, 2307)（= 工作区左上角 + 记忆偏移 × 1.5）。</para>
+    /// </summary>
+    [Fact]
+    public void 记忆偏移_尺寸与缩放同屏时球落在记忆位置()
+    {
+        (int X, int Y)? position = Placement.OrbPositionFromGeometry(
+            "720,1538", Display2WorkArea(), 1.5, 768, 390);
+
+        Assert.NotNull(position);
+        Assert.Equal(-714, position!.Value.X);
+        Assert.Equal(1992, position.Value.Y);
+
+        (int orbX, int orbY) = Placement.OrbScreenPosition(
+            position.Value.X, position.Value.Y, 768, 390, 1.5);
+
+        Assert.Equal(-360, orbX);
+        Assert.Equal(2307, orbY);
+    }
+
+    /// <summary>
+    /// 回归对照：把**另一块屏**的窗口物理尺寸（主屏 1.75 → 896×455）传进来，
+    /// 旧算法给出 (-777, 1927) —— 与同屏尺寸算出来的 (-714, 1992) 不同，
+    /// 这正是"球没落在记住的位置"的来源。
+    ///
+    /// <para>窗口挪到目标屏后按 1.5 渲染成 768×390，球实际落在 (-423, 2242)，
+    /// 比期望的 (-360, 2307) 偏 (-63, -65) 物理像素（≈ 42×43 逻辑像素）。
+    /// 这条断言把偏差钉成数字，防止有人把 <c>PlaceOrb</c> 改回"传窗口此刻的实际物理尺寸"。</para>
+    /// </summary>
+    [Fact]
+    public void 记忆偏移_尺寸与缩放不同屏时窗口位置会偏()
+    {
+        (int X, int Y)? wrong = Placement.OrbPositionFromGeometry(
+            "720,1538", Display2WorkArea(), 1.5, 896, 455);
+
+        Assert.NotNull(wrong);
+        Assert.Equal(-777, wrong!.Value.X);
+        Assert.Equal(1927, wrong.Value.Y);
+
+        (int X, int Y)? right = Placement.OrbPositionFromGeometry(
+            "720,1538", Display2WorkArea(), 1.5, 768, 390);
+
+        Assert.NotNull(right);
+        Assert.NotEqual(right!.Value, wrong.Value);
+
+        // 窗口落在目标屏后是 768×390 —— 按它反算球的位置就是实测到的 (-423, 2242)。
+        (int orbX, int orbY) = Placement.OrbScreenPosition(
+            wrong.Value.X, wrong.Value.Y, 768, 390, 1.5);
+
+        Assert.Equal(-423, orbX);
+        Assert.Equal(2242, orbY);
+    }
 }

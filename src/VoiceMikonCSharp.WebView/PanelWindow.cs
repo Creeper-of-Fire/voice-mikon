@@ -597,6 +597,10 @@ public sealed class PanelWindow : WebViewForm
     /// 之后程序退出 —— 这中间没有"松手"事件（松手才触发 <c>DragSession</c> 的保存），
     /// 位置就丢了。照 Python 版（<c>host/panel.py</c> 的 <c>hide</c>）的做法：
     /// <b>隐藏前先存</b>。</para>
+    ///
+    /// <para>⚠ **只在这里存，别再在 <c>OnFormClosed</c> 里存一遍**：
+    /// 那时窗口已经销毁，<c>GetWindowRect</c> 拿不到有效矩形；
+    /// <c>OnFormClosing</c> 时窗口还在，读到的才是真实位置。</para>
     /// </summary>
     protected override void OnFormClosing(FormClosingEventArgs e)
     {
@@ -675,21 +679,5 @@ public sealed class PanelWindow : WebViewForm
         // 这一点和胶囊正好相反（胶囊抢了焦点，识别出来的文字就没有落点了）。
         ex &= ~NativeMethods.WS_EX_NOACTIVATE;
         NativeMethods.SetWindowExStyle(hwnd, ex);
-    }
-
-    /// <summary>面板关闭时把位置记下来（用户可能拖完就直接关）。</summary>
-    /// <inheritdoc />
-    protected override void OnFormClosed(FormClosedEventArgs e)
-    {
-        try
-        {
-            SaveGeometry();
-        }
-        catch (Exception ex)
-        {
-            _log.Debug($"保存面板位置失败: {ex.Message}");
-        }
-
-        base.OnFormClosed(e);
     }
 }

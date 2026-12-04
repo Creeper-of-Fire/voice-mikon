@@ -10,11 +10,16 @@ namespace VoiceMikonCSharp.Core.Interop;
 ///
 /// 翻译自 voice-mikon/src/voice_mikon/win32/monitors.py 的 Monitor。
 /// </summary>
+/// <param name="IsPrimary">
+/// 这块屏是不是 Windows 认定的**主显示器**（<c>MONITORINFOEX.dwFlags</c> 里的
+/// <c>MONITORINFOF_PRIMARY</c>）。默认 false，避免破坏已有的构造调用。
+/// </param>
 public sealed record Monitor(
     string Device,
     NativeMethods.RECT WorkArea,
     NativeMethods.RECT MonitorRect,
-    double Scale)
+    double Scale,
+    bool IsPrimary = false)
 {
     /// <summary>物理像素点 (x, y) 是否落在这块屏上。</summary>
     public bool Contains(int x, int y)
@@ -58,7 +63,8 @@ public static class Monitors
                     info.szDevice,
                     info.rcWork,
                     info.rcMonitor,
-                    MonitorScale(hMonitor)));
+                    MonitorScale(hMonitor),
+                    (info.dwFlags & NativeMethods.MONITORINFOF_PRIMARY) != 0));
             }
 
             // 继续枚举下一块
@@ -117,11 +123,27 @@ public static class Monitors
     /// <summary>
     /// 主显示器（胶囊的"固定底部"模式默认落在这里）。
     ///
-    /// 主屏 = 虚拟桌面左上角那块，即 (0, 0) 所在的那块。
+    /// <para>主屏 = Windows 用 <c>MONITORINFOF_PRIMARY</c> 标志标出来的那块屏 ——
+    /// **不是**"虚拟桌面左上角 (0, 0) 所在的那块"：用户可以把主屏拖到任意位置
+    /// （很常见），那时 (0, 0) 启发式会选错屏。</para>
+    ///
+    /// <para>枚举不到带标志的屏（枚举失败 / 系统没给标志）才退回 (0, 0) 启发式，
+    /// 再不行返回第一块。本机主屏恰好在 (0, 0)，所以旧启发式在这台机器上没暴露问题。</para>
     /// </summary>
     public static Monitor? PrimaryMonitor()
     {
-        foreach (Monitor mon in ListMonitors())
+        IReadOnlyList<Monitor> all = ListMonitors();
+
+        foreach (Monitor mon in all)
+        {
+            if (mon.IsPrimary)
+            {
+                return mon;
+            }
+        }
+
+        // 兜底：没有屏带 MONITORINFOF_PRIMARY —— 退回旧的 (0, 0) 启发式。
+        foreach (Monitor mon in all)
         {
             int l = mon.MonitorRect.Left;
             int t = mon.MonitorRect.Top;
@@ -131,7 +153,6 @@ public static class Monitors
             }
         }
 
-        IReadOnlyList<Monitor> all = ListMonitors();
         return all.Count > 0 ? all[0] : null;
     }
 

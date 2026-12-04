@@ -10,7 +10,8 @@ namespace VoiceMikonCSharp.WebView;
 /// <para>翻译自 voice-mikon/src/voice_mikon/host/placement.py，函数名、常量、
 /// 四舍五入规则**逐一对应**（Python 的 <c>round()</c> 是"银行家舍入"，
 /// C# 的 <see cref="Math.Round(double)"/> 默认也是 <see cref="MidpointRounding.ToEven"/>，
-/// 两边一致 —— 这里刻意不用 <c>OverlayGeometry.ToPixels</c>，那个是"远离零"舍入）。</para>
+/// 两边一致 —— 这里用 <c>ToEven</c>（与 Python <c>round</c> 的银行家舍入一致），
+/// **不用** <c>MidpointRounding.AwayFromZero</c>（"远离零"舍入会与 Python 版逐位不同）。</para>
 ///
 /// <para>坐标约定（与 Python 版一致）：
 /// <list type="bullet">
@@ -19,8 +20,14 @@ namespace VoiceMikonCSharp.WebView;
 /// </list></para>
 ///
 /// <para>与 Python 版**完全一致**：WebView2 版的胶囊窗口是固定 512×260 逻辑像素
-/// （球在窗口底边居中），所以 <c>winW</c>/<c>winH</c> 是参数而不是常量 ——
-/// 调用方传窗口的**实际**物理尺寸即可，公式与 Python 版逐字相同。</para>
+/// （球在窗口底边居中），所以 <c>winW</c>/<c>winH</c> 是参数而不是常量。</para>
+///
+/// <para>⚠ **<c>winW</c>/<c>winH</c> 必须与 <c>scale</c> 属于同一块屏**：
+/// 传进来的尺寸得是"窗口逻辑尺寸 × <c>scale</c>"（= 目标屏缩放下的物理尺寸），
+/// 而不是窗口**此刻**的物理尺寸 —— 窗口句柄建在哪块屏上，物理尺寸就按哪块屏的缩放算。
+/// 混用两块屏的数据（目标屏的 <c>scale</c> + 窗口当前屏的物理尺寸）会让
+/// <see cref="OrbInsetX"/>（按 <c>winW / scale</c> 反推逻辑宽）和纵向夹取
+/// （按 <c>winH</c> 留位）**两个都算错**，球就落不到记住的位置上。</para>
 ///
 /// <para><b>位置记忆的格式必须与 Python 版兼容</b>（用户拿旧的 config.json 要能用）：
 /// 存的是 <c>"dx,dy"</c> —— 球相对所在工作区左上角的**逻辑**像素偏移，

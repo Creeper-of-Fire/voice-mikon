@@ -255,50 +255,48 @@ public static class NativeMethods
 
     #region 分层窗口与透明
 
-    /// <summary>LWA_ALPHA (0x2)：整体 alpha 生效（配合 <c>bAlpha</c>）。</summary>
-    public const uint LWA_ALPHA = 0x00000002;
-
-    /// <summary>LWA_COLORKEY (0x1)：颜色键生效（与 <c>crKey</c> 相同的像素完全透明）。</summary>
-    public const uint LWA_COLORKEY = 0x00000001;
-
-    /// <summary>
-    /// 设置分层窗口（<c>WS_EX_LAYERED</c>）的属性。
-    ///
-    /// <para><b>两种用法</b>：
-    /// <list type="bullet">
-    /// <item><c>LWA_COLORKEY</c>：与 <paramref name="crKey"/> 颜色相同的像素**完全透明** ——
-    /// 透明窗口的经典做法（色键）。</item>
-    /// <item><c>LWA_ALPHA</c>：整个窗口按 <paramref name="bAlpha"/>（0..255）半透明。</item>
-    /// </list></para>
-    ///
-    /// <para>⚠ 窗口必须**先**带上 <c>WS_EX_LAYERED</c>，本调用才有效。</para>
-    /// </summary>
-    /// <param name="hWnd">窗口句柄。</param>
-    /// <param name="crKey">颜色键（RGB）。</param>
-    /// <param name="bAlpha">整体 alpha（0 = 全透明，255 = 不透明）。</param>
-    /// <param name="dwFlags"><see cref="LWA_COLORKEY"/> / <see cref="LWA_ALPHA"/>。</param>
-    /// <returns>成功返回 true。</returns>
-    [DllImport("user32.dll", SetLastError = true)]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    public static extern bool SetLayeredWindowAttributes(
-        IntPtr hWnd, uint crKey, byte bAlpha, uint dwFlags);
+    // ⚠ 这里**故意没有**色键 / 整体 alpha 的 API（`SetLayeredWindowAttributes`、
+    //    `LWA_COLORKEY`、`LWA_ALPHA`）—— 别加回来。
+    //    AGENTS.md「真透明靠 WebView2 自己的 alpha + `SetWindowRgn`」明确记着
+    //    **绝不能叠色键**（`TransparencyKey` / `SetLayeredWindowAttributes`）：
+    //    那条路径每次重绘都用 **GDI 抓屏**把整窗拍平成一张位图再交给 DWM，
+    //    而抓到的画面**没有 alpha 通道** → Chromium 合成层边缘的半透明像素被压成不透明色 →
+    //    合成层的 alpha 被拍没 → 文字条四边长黑边。
+    //    本项目的透明只走下面 `UpdateLayeredWindow`（`ULW_ALPHA`）这一条路。
 
     // ==================== 分层窗口：上传 surface ====================
 
-    /// <summary><c>UpdateLayeredWindow</c> 的混合函数（BLENDFUNCTION）。</summary>
+    /// <summary>
+    /// <c>UpdateLayeredWindow</c> 的混合函数（BLENDFUNCTION）。
+    ///
+    /// <para>本项目固定填 <c>BLENDFUNCTION(AC_SRC_OVER, 0, 255, AC_SRC_ALPHA)</c>
+    /// （调用点在 <c>Shell/LayeredSurface.cs</c>）。四个字段的 Win32 语义见下 ——
+    /// ⚠ 别把 <see cref="AlphaFormat"/> 当成"恒为 255 的保留字段"，那正是整窗纯黑的那个坑。</para>
+    /// </summary>
     [StructLayout(LayoutKind.Sequential)]
     public struct BLENDFUNCTION
     {
-        /// <summary>源色操作（<c>AC_SRC_OVER</c>）。</summary>
+        /// <summary>源色操作：填 <see cref="AC_SRC_OVER"/>（Win32 目前只定义了这一个值）。</summary>
         public byte BlendOp;
 
-        /// <summary>源 alpha 混合（<c>AC_SRC_ALPHA</c>）。</summary>
+        /// <summary>混合标志：Win32 规定**必须为 0**（没有定义任何可用的位）。</summary>
         public byte BlendFlags;
 
-        /// <summary>恒为 255（保留给未来的成员）。</summary>
+        /// <summary>
+        /// 整窗 alpha（0..255）：对源位图**每个像素**统一乘上的常量透明度。
+        /// 255 = 不额外压暗；它**不是**"保留字段"。
+        /// </summary>
         public byte SourceConstantAlpha;
 
-        /// <summary>恒为 255（保留给未来的成员）。</summary>
+        /// <summary>
+        /// alpha 格式：<see cref="AC_SRC_ALPHA"/>（1）= 按源位图自带的 alpha 通道混合；
+        /// 0 = 忽略源位图的 alpha。
+        ///
+        /// <para>⚠ **写成 255 这类非法值 → 系统忽略源位图的 alpha 通道** →
+        /// surface 被当成完全不透明 → **窗口一块纯黑**
+        /// （AGENTS.md「<c>BLENDFUNCTION</c> 的 <c>AlphaFormat</c> 写错 = 整窗纯黑」记着这个坑）。
+        /// 只能填 <see cref="AC_SRC_ALPHA"/> 或 0。</para>
+        /// </summary>
         public byte AlphaFormat;
     }
 
@@ -1024,6 +1022,14 @@ public static class NativeMethods
 
     /// <summary>MDT_EFFECTIVE_DPI (0)：拿"有效 DPI"（含系统缩放与用户的缩放调整）。</summary>
     public const int MDT_EFFECTIVE_DPI = 0;
+
+    /// <summary>
+    /// MONITORINFOF_PRIMARY (0x1)：<c>MONITORINFOEX.dwFlags</c> 里标记"主显示器"的那一位。
+    ///
+    /// <para>⚠ 主屏由 Windows 的这个标志决定，**不是**"虚拟桌面左上角 (0, 0) 所在的那块" ——
+    /// 用户可以把主屏拖到任意位置，那时 (0, 0) 启发式会选错屏。</para>
+    /// </summary>
+    public const uint MONITORINFOF_PRIMARY = 0x00000001;
 
     /// <summary>MONITORINFOEXW：比 MONITORINFO 多一个设备名（显示器的稳定标识）。</summary>
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]

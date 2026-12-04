@@ -453,12 +453,6 @@ public sealed class CapsuleWindow : WebViewForm
             return false;
         }
 
-        (int Width, int Height)? size = WindowSize();
-        if (size is null)
-        {
-            return false;
-        }
-
         Monitor? mon = Monitors.MonitorByDevice(OrbMonitorProvider()) ?? Monitors.PrimaryMonitor();
         if (mon is null)
         {
@@ -468,14 +462,23 @@ public sealed class CapsuleWindow : WebViewForm
         NativeMethods.RECT area = mon.WorkArea;
         double scale = mon.Scale;
 
+        // ⚠ 尺寸必须与 scale **同属一块屏**：这里要还原的是**目标屏**（记忆里的那块）
+        // 上的位置，而 `WindowSize()` 读的是窗口**此刻**的物理尺寸 —— 窗口句柄建在哪块屏上，
+        // 那个尺寸就按哪块屏的缩放算（主屏 1.75 → 896×455，目标屏 1.5 → 768×390）。
+        // 混用会让 `Placement` 里的 OrbInsetX（按 winW / scale 反推逻辑宽）和纵向夹取
+        // （按 winH 留位）**两个都算错**，球就落不到记住的位置上。
+        // 窗口逻辑尺寸固定 512×260，所以按目标屏缩放换算即可（ToEven 与 Placement 一致）。
+        int winW = (int)Math.Round(LogicalWidth * scale, MidpointRounding.ToEven);
+        int winH = (int)Math.Round(LogicalHeight * scale, MidpointRounding.ToEven);
+
         (int X, int Y)? position = Placement.OrbPositionFromGeometry(
-            OrbGeometryProvider(), area, scale, size.Value.Width, size.Value.Height);
+            OrbGeometryProvider(), area, scale, winW, winH);
 
         if (position is null)
         {
             // 还没拖过：给个合理的默认值（工作区右下角）。
             (int ox, int oy) = Placement.DefaultOrbPosition(area, scale);
-            position = Placement.OrbWindowPosition(ox, oy, size.Value.Width, size.Value.Height, scale, area);
+            position = Placement.OrbWindowPosition(ox, oy, winW, winH, scale, area);
         }
 
         try
@@ -890,8 +893,10 @@ public sealed class CapsuleWindow : WebViewForm
         // 透明底子在这时也传一次：窗口尺寸到这时候已经定了
         // （照 Python 版 host/capsule.py 的 _on_regions）。
         //
-        // ⚠ 重传 surface 会吞掉 WebView2 的画面（DWM 按新 surface 重新裁剪
-        // 子窗口，而 WebView2 不会主动重绘）→ 所以**只在首次上报**时传。
+        // ✅ 这里的"只在首次上报"只是**少传一次**的省事做法，**不是**因为重传有害：
+        // 2026-12-04 实测确认重传 surface **不会**吞掉 WebView2 的画面
+        // （旧注释说会，不成立）。实测依据见 WebViewForm.EnsureTransparentSurface。
+        // 实际调用点有三处：ShowCapsule / ShowOrb（每次显示）+ 这里（首次区域上报）。
         if (!_surfaceUploaded)
         {
             _surfaceUploaded = true;

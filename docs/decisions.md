@@ -498,6 +498,22 @@
   5. **二维码菜单项的 hover 观感** —— 现在与"设置"项完全同色，要不要单独的 hover 配色？
 - **现状**：`companions/QrScanner/`、`App/Gui/GuiHost.cs`
 
+### G-04 `DragSession.OrbPlacement` 跨屏拖拽的夹取边界按错屏的缩放算
+
+- **状态**：**已知，不修**（2026-12-04 用户拍板"那就算了"）。
+- **缺口**：`OrbPlacement` 用 `CurrentScale()`（**窗口所在屏**的缩放）配
+  `WorkAreaAt(ox, oy)`（**球所在屏**的工作区）。跨屏拖拽的**中间态**
+  （窗口还在副屏、球已过界到主屏）两者不同屏，于是 `Placement.ClampOrbPosition`
+  里的 `sizePhys` / `edge` / `head` 全按旧屏缩放算，夹取边界偏几个像素。
+- **为什么还没修**：实测影响约 **2px**（夜间 T6：目标 (1500,1200)，实际 (1500,1198)），
+  而且只在跨屏拖拽的中间态出现。修它要重新设计"拖拽中窗口尺寸会随系统
+  WM_DPICHANGED 变化"这套语义，风险大于收益。
+- **与已修的 M7 的区别**：同型的 `CapsuleWindow.PlaceOrb()` **已修** —— 它更严重，
+  偏差达 **63×65 物理像素**（窗口在主屏创建、目标屏是副屏时，尺寸与 scale 不同屏）。
+  两者根因相同，但 `PlaceOrb` 是"启动还原"（一次性、可复现），`OrbPlacement` 是
+  "拖拽中"（瞬态、窗口尺寸还在变）。
+- **现状**：`WebView/DragSession.cs`（`OrbPlacement`）
+
 ---
 
 ## 7. 已失效的结论（**别照着做**）

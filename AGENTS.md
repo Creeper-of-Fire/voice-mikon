@@ -89,7 +89,11 @@ portable 约定（运行时数据只进项目内的 `data/`）见上级目录 `.
   Windows 对 layered 窗口是**逐像素**看 surface 的 alpha 决定命中的。
   只挂 `WS_EX_LAYERED` 而不传 surface → surface 处处 alpha=0 → 系统认为整窗透明 →
   连 WebView2 画出来的球也一起算成透明 → **点不到、拖不动**（只剩热键能用）。
-  修法见 `Shell/LayeredSurface.cs`（传一张整窗 alpha=1 的黑色 surface）。
+  修法见 `Shell/LayeredSurface.cs`：**手动调 `UpdateLayeredWindow`（`ULW_ALPHA`）**
+  传一张自己造的 32 位 DIB（`CreateDIBSection`，整窗 alpha=1 的黑色 surface）。
+  ⚠ 注意别把这和下面「色键」那条搞混：**手调 `UpdateLayeredWindow` 传自带 alpha 的
+  DIB 不会拍平 alpha**，WebView2 的 DirectComposition 内容仍然叠加在 surface 之上
+  —— 真正会拍平 alpha 的是 WinForms 的**色键路径**（GDI 抓屏）。
 - **`BLENDFUNCTION` 的 `AlphaFormat` 写错 = 整窗纯黑**：
   必须 `BLENDFUNCTION(AC_SRC_OVER, 0, 255, AC_SRC_ALPHA)`。
   `AlphaFormat` 写成 255（非法值）→ 系统**忽略源位图的 alpha 通道** →
@@ -116,24 +120,51 @@ portable 约定（运行时数据只进项目内的 `data/`）见上级目录 `.
   `RoundRect(28,12,36,34)` 是排他边界 → 形状差一列。用 `CreateRoundRectRgn` +
   `FillRgn`（只填不描）才对得上。
 - **`FormBorderStyle=None` 实测仍带 `WS_CAPTION`**：
-  24×64 的非客户区会让视口尺寸与裁形坐标全偏。`WebViewForm.CreateParams` 里显式清掉。
+  标题栏 + 边框吃掉了 24×64 的**非客户区** —— 客户区只剩 872×391，
+  而窗口矩形是 896×455。⚠ **这不是缩放造成的**：896×455 = 逻辑 512×260 × 1.75，
+  正是 175% 缩放下的**正确物理尺寸**；偏掉的是"客户区比窗口小了 24×64"，
+  即**非客户区的存在**，与缩放率无关（任何缩放下都会这么偏）。
+  后果：视口尺寸与裁形坐标全偏。`WebViewForm.CreateParams` 里显式清掉。
+  ✅ 当前实测（`CreateParams` 清掉 CAPTION 之后）：窗口 768×390 = 客户区 768×390，
+  **非客户区为 0**。
 - **验证工具必须声明 DPI 感知**：不声明的进程拿到的是**虚拟化坐标**
   （3840×2160 被当成 2194×1234），`GetClientRect`、屏幕抓取、"窗口位置对不对"
-  会一起看错。要信 `PrintWindow`，不要信屏幕抓取。
+  会一起看错。
+  ⚠ **两种取证手段按用途分工，不要混用**：
+  - 坐标 / 尺寸 / 样式位 / 客户区 → 信 `PrintWindow` 与 Win32 查询
+    （屏幕抓取在未声明 DPI 感知时坐标会被虚拟化）。
+  - **透明观感（有没有黑边、是否真透出桌面）→ 必须看屏幕合成结果**，
+    `PrintWindow` 做不到。实测证据：对运行中的 768×390 胶囊窗口，
+    `PrintWindow(hwnd, hdc, PW_RENDERFULLCONTENT=2)` 抓到的是**整窗纯黑 + 一颗球**
+    —— 它抓的是**未合成**的窗口内容（layered 窗口的 surface 是 alpha=1/255 的黑 +
+    WebView2 画出来的球），看不到 DWM 合成结果与 alpha 混合；
+    而屏幕抓取同一区域与周边亮度一致，**没有黑块**
+    （窗口区平均 RGB (236, 238, 239)，周边环带 238–245，近黑像素仅 0.7%，即球上的深色描边）。
   ⚠ **反过来也要注意**：没声明 DPI awareness 的**探针程序**查到的缩放是 1.00，
   而真实 App（per-monitor-v2）里 `GetDpiForMonitor` 是正常的（1.75 / 1.50）。
   **别拿探针环境的 DPI 值去判断 App 里的行为。**
   （来源：K4a §2 根因 C + 2026-12-02 实测）
 - **不激活的窗口收不到键盘事件**：`WS_EX_NOACTIVATE` 的窗口收不到键盘输入，
   所有按键都走全局热键（`RegisterHotKey`）。而且"不激活"与"文字可选中/可复制"
-  互斥 —— 文字条按下时临时放开激活，松手切回。
-  （来源：意外发现 #5、#6）
+  互斥 —— 文字条按下时临时放开激活。
+  ⚠ **不是"松手切回"**（旧记述写的是松手切回，与实现不符）：
+  `GuardTick`（150ms 一拍）的条件是 `if (_textbarFocused && fg != hwnd)` ——
+  只有**前台离开胶囊**之后才把 `WS_EX_NOACTIVATE` 加回去；**光松手不会切回**
+  （焦点得留在胶囊里才能选字 / 复制）。
+  实测（2026-12-04，夜间 T7）：按下文字条时 exstyle `0x00090088`（NOACTIVATE 已摘），
+  前台移开后 `0x08090088`（已加回）。
+  （来源：意外发现 #5、#6 + 2026-12-04 实测）
 - **真透明靠 WebView2 自己的 alpha + `SetWindowRgn`**：
   `DefaultBackgroundColor = Color.Transparent`（不渲染背景）+ 分层窗口不绘制背景
   → alpha=0 处真透出桌面；点击穿透靠 `SetWindowRgn` 的窗口区域，**不是**靠透明像素。
   ⚠ **绝不能叠色键**（`TransparencyKey` / `SetLayeredWindowAttributes`）：
-  那会让 WinForms 改走 `UpdateLayeredWindow` 整窗拍平，合成层的 alpha 被拍没 →
-  文字条四边长黑边。
+  色键那条路径每次重绘都用 **GDI 抓屏**把整窗拍平成一张位图再交给 DWM，
+  而**抓到的画面没有 alpha 通道** → Chromium 合成层边缘的半透明像素被压成不透明色 →
+  合成层的 alpha 被拍没 → 文字条四边长黑边。
+  （锅在**色键这条路径**，不在 `UpdateLayeredWindow` 这个 API 本身：
+  手动传一张自带 alpha 的 32 位 DIB 用 `ULW_ALPHA` 混合，是**不会**拍平的。）
+  实机证据：对运行中的胶囊窗口做屏幕像素统计，窗口区平均 RGB (236, 238, 239)，
+  周边环带 238–245，近黑像素仅 0.7%（就是球上的深色描边）—— 屏幕上**没有黑块**。
 
 ## 架构约束
 

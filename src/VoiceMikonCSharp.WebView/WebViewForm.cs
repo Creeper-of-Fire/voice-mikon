@@ -65,7 +65,7 @@ public abstract class WebViewForm : Form
 
         // ⚠ 透明窗口**不能**用 WinForms 的 TransparencyKey（色键）那套。
         //
-        //   色键走的是 UpdateLayeredWindow：WinForms 把整窗（含 WebView2 子窗口）
+        //   色键那条路径会用 GDI 抓屏把整窗（含 WebView2 子窗口）
         //   拍平成一张 32 位位图再交给 DWM，而 GDI 抓到的画面**没有 alpha 通道** ——
         //   网页里半透明的像素因此被压成不透明色。
         //   实测症状：文字条（Chromium 把它提升成独立合成层）四边出现一圈纯黑描边，
@@ -136,8 +136,18 @@ public abstract class WebViewForm : Form
     /// 照 Python 版（<c>host/capsule.py</c> 的 <c>_show</c>）的做法：
     /// <b>每次显示前传一次</b>。</para>
     ///
-    /// <para>⚠ <b>重传会吞掉 WebView2 的画面</b>（DWM 按新 surface 重新裁剪子窗口，
-    /// 而 WebView2 不会主动重绘）→ 所以只在显示前传，别的一律不碰。</para>
+    /// <para>✅ <b>重传是安全的</b>（2026-12-04 实测，纠正旧记述）：
+    /// 旧注释写的是"重传会吞掉 WebView2 的画面（DWM 按新 surface 重新裁剪子窗口，
+    /// 而 WebView2 不会主动重绘）"——<b>实测不成立</b>。
+    /// 用与 <see cref="LayeredSurface.Upload"/> 逐字相同的参数直接调
+    /// <c>UpdateLayeredWindow</c> 重传 5 次、每次在 0/50/200/500/1000ms 五个时间点
+    /// 采样球区域，<b>全部保持红色</b>，黑样本 0。应用侧重传（点球 → <c>ShowCapsule</c>）
+    /// 也一样：0ms / 50ms 全红；200ms 之后"非红"是因为点球触发了录音、球展开成胶囊，
+    /// 原球区域本来就不再是球 —— 那是<b>形态变化</b>，不是吞画面。</para>
+    ///
+    /// <para>⚠ 真正存在的是<b>隐藏后重新显示的重新合成延迟</b>：即使完全不重传 surface、
+    /// 只做 <c>SW_HIDE</c> → <c>SW_SHOWNOACTIVATE</c>，头一次也有约 500ms 画面是白的
+    /// （Chromium 重新合成），之后恢复正常。这与 surface 无关，别记到它头上。</para>
     /// </summary>
     protected void EnsureTransparentSurface()
     {
@@ -353,12 +363,18 @@ public abstract class WebViewForm : Form
     /// <para>为什么不能只靠 <c>Form.FormBorderStyle = None</c>：实测（175% 缩放）
     /// 窗口样式里仍带着 <c>WS_CAPTION</c>（style=0x6C10000），标题栏 + 边框
     /// 吃掉了 24×64 的**非客户区** —— 客户区只剩 872×391，
-    /// 而窗口矩形是 896×455。两个后果：
+    /// 而窗口矩形是 896×455。
+    /// ⚠ **这不是缩放造成的**：896×455 = 逻辑 512×260 × 1.75，正是 175% 缩放下的
+    /// **正确物理尺寸**；偏掉的是"客户区比窗口小了 24×64"，即**非客户区的存在**，
+    /// 与缩放率无关（任何缩放下都会这么偏）。两个后果：
     /// <list type="bullet">
     /// <item>WebView2 的视口尺寸与 CSS 里写死的 512×260 对不上；</item>
     /// <item>命中区（SetWindowRgn）的坐标是相对窗口左上角的，
     /// 差出来的非客户区会让裁形整体偏移。</item>
     /// </list></para>
+    ///
+    /// <para>✅ 当前实测（这里清掉 CAPTION 之后）：窗口 768×390 = 客户区 768×390，
+    /// **非客户区为 0**。</para>
     ///
     /// <para>Python 版（pywebview <c>frameless=True</c>）的窗口同样没有非客户区，
     /// 这里去掉才与它对齐。</para>
@@ -381,9 +397,12 @@ public abstract class WebViewForm : Form
             //     （不去掉这个位的话，父窗口会拿 BackColor 把客户区填满，
             //     合成层边缘那圈半透明像素就会把底色混出来 —— 实测是洋红条带。）
             //   · 但**绝不能**再叠上色键（TransparencyKey /
-            //     SetLayeredWindowAttributes）：那会让 WinForms 改走
-            //     UpdateLayeredWindow 整窗拍平的老路，合成层的 alpha 被拍没，
+            //     SetLayeredWindowAttributes）：那条路径每次重绘都用 GDI 抓屏
+            //     把整窗拍平（抓到的画面没有 alpha 通道），合成层的 alpha 被拍没，
             //     文字条四边就长出一圈黑边。详见构造函数的说明。
+            //     （注意：锅在**色键这条路径**，不在 UpdateLayeredWindow 这个 API；
+            //     Shell/LayeredSurface 手动传自带 alpha 的 32 位 DIB 给 ULW_ALPHA
+            //     是正常用法，不会拍平 alpha。）
             if (_transparent)
             {
                 cp.ExStyle |= NativeMethods.WS_EX_LAYERED;

@@ -540,12 +540,13 @@ WPF 的能力在 §3.1 已实测确认。但**用它重写胶囊会重蹈 Avalon
 
 ## 6. 已知的坑（别再踩一遍）
 
-1. **`WS_EX_LAYERED` + 色键 = 黑边**（`c83d9ea` 提交）：
-   `TransparencyKey` 走 WinForms 的 `UpdateLayeredWindow`，整窗被拍平成无 alpha 位图，
-   Chromium 合成层边缘的半透明像素被压成纯黑 → 文字条四边长黑描边。
-   修法：**保持 `WS_EX_LAYERED` 但不设任何分层属性**（不设 `TransparencyKey`、
-   不调 `SetLayeredWindowAttributes`），让 WebView2 保留自己的逐像素 alpha。
-   ⚠ 去掉 `WS_EX_LAYERED` 也不行 —— 父窗口会用 `BackColor` 填满客户区，合成层边缘会出洋红条带。
+1. **（2026-12-04 删除）** 原条目"`WS_EX_LAYERED` + 色键 = 黑边"把"整窗拍平"
+   归给了 `UpdateLayeredWindow` **API 本身** —— 实测不成立：手动调它传一张自带 alpha 的
+   32 位 DIB（`Shell/LayeredSurface.Upload`，`ULW_ALPHA`）**不会**拍平，WebView2 的
+   DirectComposition 内容仍叠加在 surface 之上（屏幕像素统计：窗口区平均 RGB
+   236/238/239，周边 238–245，近黑仅 0.7%）。拍平的是 WinForms **色键路径**的
+   GDI 抓屏（抓到的画面没有 alpha 通道）。
+   现行结论见 `AGENTS.md`「WebView2 层的坑」与 `WebViewForm.EnsureTransparentSurface`。
 2. **`FormBorderStyle=None` 实测仍带 `WS_CAPTION`**（`WebViewForm` 注释）：
    24×64 的非客户区会让视口尺寸与裁形坐标全偏。
 3. **pywebview 的 workaround 不要搬**：Python 版里"因为 pywebview / WebView2 限制才这么做"的，

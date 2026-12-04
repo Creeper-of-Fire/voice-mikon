@@ -25,9 +25,12 @@ namespace VoiceMikonCSharp.Shell;
 /// （DComp 内容盖在 surface 之上，底下就是 surface 的颜色）。黑色让混合结果
 /// 只暗一点点；换成任何有彩色都会把界面染色。</para>
 ///
-/// <para><b>⚠ 重传会吞掉 WebView2 的画面</b>：DWM 要按新的 surface 重新裁剪
-/// 子窗口，而 WebView2 不会主动重绘 → 所以这张 surface 只在<b>窗口尺寸变化时</b>
-/// 重传，别的一律不碰。</para>
+/// <para>✅ <b>重传是安全的</b>（2026-12-04 实测，纠正旧记述）：旧注释写的是
+/// "重传会吞掉 WebView2 的画面（DWM 按新 surface 重新裁剪子窗口，而 WebView2 不会
+/// 主动重绘）→ 只在窗口尺寸变化时重传"——<b>实测不成立</b>。用与 <see cref="Upload"/>
+/// 逐字相同的参数直接调 <c>UpdateLayeredWindow</c> 重传 5 次、每次在
+/// 0/50/200/500/1000ms 采样球区域，<b>全部保持红色</b>，黑样本 0。
+/// 所以调用方（<c>WebViewForm.EnsureTransparentSurface</c>）每次显示前都传是安全的。</para>
 ///
 /// <para>翻译自 voice-mikon/src/voice_mikon/win32/api.py 的
 /// <c>upload_transparent_surface</c>。</para>

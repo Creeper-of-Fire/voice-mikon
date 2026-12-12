@@ -40,10 +40,22 @@ pub enum WindowOp<A> {
     SetInteractive(bool),
     /// Win: TrackMouseEvent(TME_LEAVE)；Mac: 空操作（追踪区常驻）。
     TrackMouseLeave,
-    /// 进入系统拖拽（Win: ReleaseCapture + HTCAPTION 模态循环，返回后宿主补发 SystemDragEnded；
-    /// Mac: performWindowDragWithEvent: 立即返回，宿主随即补发 CaptureLost，会话结束补发 SystemDragEnded）。
+    /// 拖拽会话开始：宿主记下窗口此刻的左上角，之后按 `DragBy` 的位移挪窗口。
     /// 只会出现在指针层输出里。
-    BeginSystemDrag,
+    ///
+    /// 拖拽由宿主自己挪窗口，而不是交给系统的标题栏移动循环：系统那条路要求窗口**已经
+    /// 处于活动状态**才起得来，而常驻球平时从不激活（`SW_SHOWNOACTIVATE`），用户第一次
+    /// 按住它时窗口还没激活，那一次按下就拖不动 —— 必须先点一下把窗口"点活"才行。
+    /// 自己挪还有个好处：`SWP_NOACTIVATE` 挪窗口不抢前台，符合"点球那一下不抢焦点"的规矩。
+    BeginDrag,
+    /// 拖拽中：窗口左上角应移动的物理像素位移（指针当前屏幕位置 − 按下时的屏幕位置）。
+    /// 宿主按"按下时的窗口原点 + 位移"摆窗口，指针被捕获后移出窗口也照样跟手。
+    DragBy {
+        dx: i32,
+        dy: i32,
+    },
+    /// 拖拽会话结束（松手或捕获丢失）：宿主补发 `SystemDragEnded`，让模型与接线层收尾。
+    EndDrag,
     /// 取得键盘焦点并激活窗口（只对 `OverlaySpec::FOCUSABLE` 的窗口有效）。
     /// Win: SetForegroundWindow + SetFocus；Mac: makeKeyAndOrderFront。
     Focus,

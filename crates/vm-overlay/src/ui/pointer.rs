@@ -109,18 +109,24 @@ impl<A: Send + 'static> PointerModel for UiPointer<A> {
                         .region
                         .is_some_and(|region| Self::is_drag_kind(region.kind));
                     let dpr = f64::from(hit.dpi().max(96)) / 96.0;
+                    let (dx, dy) = (screen.0 - press.screen.0, screen.1 - press.screen.1);
                     // 阈值取自命中表：球要 5px 判据，胶囊本体按下即拖（0）。
                     if draggable
                         && !self.dragging
-                        && (f64::from(screen.0 - press.screen.0) / dpr)
-                            .hypot(f64::from(screen.1 - press.screen.1) / dpr)
+                        && (f64::from(dx) / dpr).hypot(f64::from(dy) / dpr)
                             >= hit.drag_threshold()
                     {
                         if self.pressed_button().is_some() {
                             steps.push(PointerStep::Model(UiInput::Press(None)));
                         }
                         self.dragging = true;
-                        steps.push(PointerStep::Op(WindowOp::BeginSystemDrag));
+                        steps.push(PointerStep::Op(WindowOp::BeginDrag));
+                    }
+                    // 越过阈值之后的每一次移动都要让窗口跟手：位移是相对**按下点**算的
+                    // 绝对量，宿主拿"按下时的窗口原点 + 位移"摆窗口 —— 指针被捕获后移出
+                    // 窗口也照样跟手，不会因为某一帧没到而丢掉一段。
+                    if self.dragging {
+                        steps.push(PointerStep::Op(WindowOp::DragBy { dx, dy }));
                     }
                 }
             }
@@ -146,6 +152,9 @@ impl<A: Send + 'static> PointerModel for UiPointer<A> {
                 let was_dragging = self.dragging;
                 let pressed = self.pressed_button();
                 self.cancel_press(&mut steps);
+                if was_dragging {
+                    steps.push(PointerStep::Op(WindowOp::EndDrag));
+                }
                 if !was_dragging {
                     if let Some(id) = pressed {
                         let released_on = hit.at(client);
@@ -175,7 +184,11 @@ impl<A: Send + 'static> PointerModel for UiPointer<A> {
                     let point = client_to_dip(self.last.unwrap_or_default(), hit.dpi());
                     steps.push(PointerStep::Model(UiInput::PointRelease { id, point }));
                 }
+                let was_dragging = self.dragging;
                 self.cancel_press(&mut steps);
+                if was_dragging {
+                    steps.push(PointerStep::Op(WindowOp::EndDrag));
+                }
             }
         }
         steps
@@ -365,7 +378,8 @@ mod tests {
             ),
             vec![
                 PointerStep::Op(WindowOp::TrackMouseLeave),
-                PointerStep::Op(WindowOp::BeginSystemDrag)
+                PointerStep::Op(WindowOp::BeginDrag),
+                PointerStep::Op(WindowOp::DragBy { dx: 0, dy: 0 })
             ]
         );
         // 默认阈值（5 逻辑像素）下同样的位移不算拖动。
@@ -378,7 +392,7 @@ mod tests {
             },
             &hit(),
         );
-        assert!(!steps.contains(&PointerStep::Op(WindowOp::BeginSystemDrag)));
+        assert!(!steps.contains(&PointerStep::Op(WindowOp::BeginDrag)));
     }
 
     #[test]
@@ -388,16 +402,26 @@ mod tests {
         moved(&mut pointer, 23, 18);
         assert_eq!(
             moved(&mut pointer, 26, 18),
-            vec![PointerStep::Op(WindowOp::BeginSystemDrag)]
+            vec![
+                PointerStep::Op(WindowOp::BeginDrag),
+                PointerStep::Op(WindowOp::DragBy { dx: 6, dy: 0 })
+            ]
         );
-        assert!(moved(&mut pointer, 60, 18).is_empty());
-        // 系统拖拽开始后宿主补发捕获丢失；之后的移动不会再次进入拖拽。
-        assert!(pointer.event(PointerEvent::CaptureLost, &hit()).is_empty());
+        // 拖拽中每次移动都报相对按下点的位移，窗口跟手；不会再开第二次会话。
+        assert_eq!(
+            moved(&mut pointer, 60, 18),
+            vec![PointerStep::Op(WindowOp::DragBy { dx: 40, dy: 0 })]
+        );
+        // 捕获丢失收掉会话；之后的移动不再挪窗口。
+        assert_eq!(
+            pointer.event(PointerEvent::CaptureLost, &hit()),
+            vec![PointerStep::Op(WindowOp::EndDrag)]
+        );
         assert!(moved(&mut pointer, 90, 18).is_empty());
 
         down(&mut pointer, 180, 18);
         let steps = moved(&mut pointer, 100, 18);
-        assert!(!steps.contains(&PointerStep::Op(WindowOp::BeginSystemDrag)));
+        assert!(!steps.contains(&PointerStep::Op(WindowOp::BeginDrag)));
         assert_eq!(
             pointer.event(PointerEvent::CaptureLost, &hit()),
             vec![PointerStep::Model(UiInput::Press(None))]
@@ -437,9 +461,26 @@ mod tests {
             &map,
         );
         assert!(drag_steps.contains(&PointerStep::Model(UiInput::Press(None))));
-        assert!(drag_steps.contains(&PointerStep::Op(WindowOp::BeginSystemDrag)));
+        assert!(drag_steps.contains(&PointerStep::Op(WindowOp::BeginDrag)));
+        assert!(drag_steps.contains(&PointerStep::Op(WindowOp::DragBy { dx: 20, dy: 0 })));
         assert_eq!(pointer.cursor(&map), CursorShape::Move);
         let up_steps = pointer.event(PointerEvent::LeftUp { client: (60, 18) }, &map);
         assert!(!up_steps.contains(&PointerStep::Model(UiInput::Click(PILL))));
+        assert!(up_steps.contains(&PointerStep::Op(WindowOp::EndDrag)));
+    }
+
+    /// 拖拽会话只从按下点起算，位移一律相对按下时的屏幕位置 ——
+    /// 所以第一下按住越过阈值就立即开始拖，不存在"先点一下才拖得动"的预备步骤。
+    #[test]
+    fn the_first_press_starts_dragging_as_soon_as_it_passes_the_threshold() {
+        let mut pointer = Pointer::default();
+        down(&mut pointer, 20, 18);
+        // 第一次按下、第一次越过阈值：同一个会话里就开始拖。
+        let steps = moved(&mut pointer, 26, 18);
+        assert!(steps.contains(&PointerStep::Op(WindowOp::BeginDrag)));
+        assert!(steps.contains(&PointerStep::Op(WindowOp::DragBy { dx: 6, dy: 0 })));
+        // 抬起收掉会话，且因为拖过了不算点击。
+        let up = pointer.event(PointerEvent::LeftUp { client: (26, 18) }, &hit());
+        assert_eq!(up, vec![PointerStep::Op(WindowOp::EndDrag)]);
     }
 }

@@ -63,17 +63,17 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetCursorPos, GetMessageW,
-    GetWindowLongPtrW, GetWindowRect, KillTimer, PostMessageW, RegisterClassW, SendMessageW,
-    SetCursor, SetForegroundWindow, SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow,
+    GetWindowLongPtrW, GetWindowRect, KillTimer, PostMessageW, RegisterClassW, SetCursor,
+    SetForegroundWindow, SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow,
     SystemParametersInfoW, TranslateMessage, WindowFromPoint, GWLP_USERDATA, GWL_EXSTYLE,
-    HTCAPTION, HTCLIENT, HTTRANSPARENT,
+    HTCLIENT, HTTRANSPARENT,
     HWND_MESSAGE, HWND_TOPMOST, MA_NOACTIVATE, MSG, SPI_GETWHEELSCROLLLINES, SWP_FRAMECHANGED,
     SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE,
     SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WHEEL_DELTA, WINDOW_EX_STYLE, WINDOW_STYLE,
     WM_CAPTURECHANGED, WM_CHAR, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_IME_COMPOSITION,
     WM_IME_ENDCOMPOSITION, WM_IME_SETCONTEXT, WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_KILLFOCUS,
     WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_MOVE,
-    WM_NCHITTEST, WM_NCLBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WM_SETFOCUS, WM_SETTINGCHANGE, WM_TIMER,
+    WM_NCHITTEST, WM_RBUTTONUP, WM_SETCURSOR, WM_SETFOCUS, WM_SETTINGCHANGE, WM_TIMER,
     WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW,
     WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
@@ -117,6 +117,11 @@ struct Host<W: OverlaySpec> {
     clock: FrameClock,
     pacer: Option<PacerHandle>,
     cursor_polling: bool,
+    /// 应用层拖拽会话的窗口原点（DesktopPx）；`None` = 当前没有拖拽会话。
+    ///
+    /// 拖拽不交给系统的标题栏移动循环：那条路要求窗口已经处于活动状态，
+    /// 而常驻球平时从不激活，第一次按住它时那次拖拽起不来。
+    drag_origin: Option<(i32, i32)>,
 }
 
 impl<W: OverlaySpec> Host<W> {
@@ -804,7 +809,8 @@ fn coalesce_redraws<A>(ops: Ops<A>) -> Ops<A> {
             }
             WindowOp::Hide
             | WindowOp::Focus
-            | WindowOp::BeginSystemDrag
+            | WindowOp::BeginDrag
+            | WindowOp::EndDrag
             | WindowOp::Action(_) => {
                 pending_redraw = None;
             }
@@ -1140,18 +1146,43 @@ fn execute<W: OverlaySpec>(
                 };
                 let _ = TrackMouseEvent(&mut track);
             },
-            WindowOp::BeginSystemDrag => {
-                sync_timer::<W>(hwnd, now);
-                unsafe {
-                    let _ = ReleaseCapture();
-                    SendMessageW(
-                        hwnd,
-                        WM_NCLBUTTONDOWN,
-                        Some(WPARAM(HTCAPTION as usize)),
-                        Some(LPARAM(0)),
-                    );
+            WindowOp::BeginDrag => {
+                // 记下按下那一刻的窗口原点：之后的位移一律相对它算，
+                // 窗口挪动途中回来的 WM_MOVE 才不会把原点带偏。
+                // SAFETY: 出参指向栈上的 RECT，Win32 只写这一块。
+                let origin = unsafe {
                     let mut rect = RECT::default();
-                    if GetWindowRect(hwnd, &mut rect).is_ok() {
+                    GetWindowRect(hwnd, &mut rect)
+                        .ok()
+                        .map(|()| (rect.left, rect.top))
+                };
+                with_state::<W, _>(hwnd, |state| state.drag_origin = origin);
+            }
+            WindowOp::DragBy { dx, dy } => {
+                let origin = with_state::<W, _>(hwnd, |state| state.drag_origin).flatten();
+                if let Some((x, y)) = origin {
+                    // SWP_NOACTIVATE：挪窗口不该把前台从用户所在的窗口抢走
+                    // （点球那一下不抢焦点的规矩）。
+                    unsafe {
+                        let _ = SetWindowPos(
+                            hwnd,
+                            None,
+                            x + dx,
+                            y + dy,
+                            0,
+                            0,
+                            SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+                        );
+                    }
+                }
+            }
+            WindowOp::EndDrag => {
+                let origin =
+                    with_state::<W, _>(hwnd, |state| state.drag_origin.take()).flatten();
+                if origin.is_some() {
+                    let mut rect = RECT::default();
+                    // SAFETY: 同 BeginDrag。
+                    if unsafe { GetWindowRect(hwnd, &mut rect) }.is_ok() {
                         window_event::<W>(
                             hwnd,
                             WindowEvent::SystemDragEnded {
@@ -1764,6 +1795,7 @@ pub(crate) fn create_window<W: OverlaySpec>() -> Option<HWND> {
                 clock: FrameClock::new(),
                 pacer: None,
                 cursor_polling: false,
+                drag_origin: None,
             }));
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, Box::into_raw(state) as isize);
             Some(hwnd).ok_or_else(|| "创建窗口失败".to_string())
@@ -1796,7 +1828,7 @@ mod tests {
     use super::*;
     use crate::canvas::{Canvas, TextEngine};
     use crate::geom::{Color, Point};
-    use windows::Win32::UI::WindowsAndMessaging::DestroyWindow;
+    use windows::Win32::UI::WindowsAndMessaging::{DestroyWindow, SendMessageW};
 
     #[derive(Default)]
     struct TestPointer;
@@ -2165,6 +2197,55 @@ mod tests {
             HTTRANSPARENT as isize,
             "非交互态必须整体穿透"
         );
+    }
+
+    /// 拖拽由宿主自己挪窗口：窗口从头到尾没被激活过，按下后越过阈值就照常跟手，
+    /// 松手补发 `SystemDragEnded` 让模型与接线层收尾（记位置 / 还焦点）。
+    #[test]
+    fn native_host_moves_the_window_itself_during_a_drag_session() {
+        let _seams = super::super::test_seams::OffscreenGuard::new(96);
+        let window = TestWindowGuard(create_window::<TestWindow>().unwrap());
+        apply::<TestWindow>(window.0, window.0 .0 as usize);
+        let origin = |hwnd: HWND| {
+            let mut rect = RECT::default();
+            // SAFETY: 出参指向栈上的 RECT；窗口刚建好，必然有效。
+            unsafe { GetWindowRect(hwnd, &mut rect).unwrap() };
+            (rect.left, rect.top)
+        };
+        let before = origin(window.0);
+        let now = overlay_now();
+        execute::<TestWindow>(window.0, vec![WindowOp::BeginDrag], now, None);
+        execute::<TestWindow>(
+            window.0,
+            vec![WindowOp::DragBy { dx: 30, dy: -20 }],
+            now,
+            None,
+        );
+        let after = origin(window.0);
+        assert_eq!(
+            (after.0 - before.0, after.1 - before.1),
+            (30, -20),
+            "拖拽位移必须原样落到窗口上"
+        );
+        execute::<TestWindow>(window.0, vec![WindowOp::EndDrag], now, None);
+        with_state::<TestWindow, _>(window.0, |state| {
+            assert!(
+                state.model.events.iter().any(|event| matches!(
+                    event,
+                    WindowEvent::SystemDragEnded { bounds }
+                        if bounds.x == after.0 && bounds.y == after.1
+                )),
+                "松手必须补发 SystemDragEnded：接线层靠它记住球的位置"
+            );
+        });
+        // 会话已收掉：再来一次位移不该再挪窗口。
+        execute::<TestWindow>(
+            window.0,
+            vec![WindowOp::DragBy { dx: 500, dy: 500 }],
+            now,
+            None,
+        );
+        assert_eq!(origin(window.0), after, "收掉之后不该再跟着动");
     }
 
     #[test]

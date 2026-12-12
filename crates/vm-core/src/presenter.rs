@@ -146,6 +146,14 @@ struct State {
     /// 第几张表。旧表的线程到点时 token 对不上 → 作废（否则会提前触发新表）。
     dwell_token: u64,
 
+    /// 文字条此刻是否处于保留期（球已收回、框还留着）。
+    ///
+    /// 与 mode 正交：mode 管胶囊形态（球 / 胶囊），这个管框。保留期内 `bar_text`
+    /// 跟着屏幕走，不被"回 orb"那一下的空载荷清掉 —— 屏幕上演什么、选区复制取什么。
+    textbar_held: bool,
+    /// 第几张文字条保留表。新一轮录音会把它顶掉（旧表的线程到点 token 对不上）。
+    textbar_token: u64,
+
     closed: bool,
     /// 已经订阅过 core / 通知（防重复订阅）。
     subscribed: bool,
@@ -168,6 +176,7 @@ struct Listeners {
     theme: Vec<TextCb>,
     preview_enabled: Vec<BoolCb>,
     orb_visibility: Vec<BoolCb>,
+    textbar_visibility: Vec<BoolCb>,
     notification: Vec<NoteCb>,
 }
 
@@ -231,6 +240,8 @@ impl VoiceBarPresenter {
                 pending_cancel: false,
                 dwell_expect: None,
                 dwell_token: 0,
+                textbar_held: false,
+                textbar_token: 0,
                 closed: false,
                 subscribed: false,
                 installed: false,
@@ -437,6 +448,23 @@ impl VoiceBarPresenter {
         let current = {
             let st = self.shared.state.lock();
             if st.installed && !st.closed { Some(st.ui_mode == "orb") } else { None }
+        };
+        if let Some(v) = current {
+            cb(v);
+        }
+    }
+
+    /// 文字条显隐（true = 球收回了、框还留着；false = 保留期结束）。
+    ///
+    /// 球与框是两条计时：球什么时候收回查 dwell 表，框再留多久查文字条保留表
+    /// —— 两张表都在 presenter 这边，覆盖层一个定时器都不写。
+    pub fn on_textbar_visibility(&self, cb: impl Fn(bool) + Send + Sync + 'static) {
+        let cb: BoolCb = Arc::new(cb);
+        self.shared.listeners.lock().textbar_visibility.push(Arc::clone(&cb));
+
+        let current = {
+            let st = self.shared.state.lock();
+            if st.installed && !st.closed { Some(st.textbar_held) } else { None }
         };
         if let Some(v) = current {
             cb(v);
@@ -714,7 +742,7 @@ impl Shared {
     }
 
     fn enter_expanding(&self) {
-        {
+        let drop_bar = {
             let mut st = self.state.lock();
             if st.closed {
                 return;
@@ -722,6 +750,12 @@ impl Shared {
             if st.mode == DisplayModes::EXPANDING || st.mode == DisplayModes::RECORDING {
                 return;
             }
+
+            // 新一轮录音：上一条的保留期当场作废 —— 多轮连着说时不必等上一条自己消失，
+            // 框直接换成这一轮的内容。
+            let drop_bar = st.textbar_held;
+            st.textbar_held = false;
+            st.textbar_token = st.textbar_token.wrapping_add(1);
 
             st.round_start = Some(Instant::now());
             st.round_failed = false;
@@ -733,8 +767,12 @@ impl Shared {
             st.preview_text.clear();
             // 直接落到 recording：expanding 只是过渡态，前端自己演展开动画。
             st.mode = DisplayModes::RECORDING.to_string();
-        }
+            drop_bar
+        };
 
+        if drop_bar {
+            self.emit_textbar_visibility(false);
+        }
         self.push_mode();
     }
 
@@ -1012,7 +1050,7 @@ impl Shared {
     }
 
     fn on_dwell_expired(&self, token: u64) {
-        {
+        let (drop_bar, hold) = {
             let mut st = self.state.lock();
             if st.closed {
                 return;
@@ -1020,13 +1058,10 @@ impl Shared {
 
             // 到点先比：token 对不上（期间排过新表）或 mode 对不上（期间有新事实）
             // → 本次转移作废。不做"到处显式取消定时器"那套 —— 比一下就够了。
-            let valid = match &st.dwell_expect {
-                Some((mode, _)) => st.dwell_token == token && *mode == st.mode,
-                None => false,
+            let key = match &st.dwell_expect {
+                Some((mode, key)) if st.dwell_token == token && *mode == st.mode => key.clone(),
+                _ => return,
             };
-            if !valid {
-                return;
-            }
 
             st.dwell_expect = None;
             st.mode = DisplayModes::ORB.to_string();
@@ -1035,12 +1070,59 @@ impl Shared {
             st.can_copy = false;
             st.reason.clear();
             st.preview_text.clear();
-        }
 
+            // 球收回了，框再留多久查保留表；框上本来就没内容时不留（空框没什么可留的）。
+            let seconds = DisplayProtocol::textbar_hold_for(&key)
+                .filter(|_| !st.bar_text.trim().is_empty());
+            let drop_bar = st.textbar_held && seconds.is_none();
+            // 不留框时旧表当场作废（保留期没走完就来了一个不留框的终态）。
+            st.textbar_held = seconds.is_some();
+            st.textbar_token = st.textbar_token.wrapping_add(1);
+            (drop_bar, seconds.map(|seconds| (seconds, st.textbar_token)))
+        };
+
+        // 先让前端知道框的去留，再推 orb —— 反过来的话前端收到 orb 的那一刻框已经开始淡出。
+        if drop_bar {
+            self.emit_textbar_visibility(false);
+        }
+        if hold.is_some() {
+            self.emit_textbar_visibility(true);
+        }
         self.push_mode();
 
         // 回球形态后：orb 档窗口自然留着（前端收回球形态）；
         // 无球档（resident / on_demand）由 host 层在 orb 时把窗口藏掉。
+        if let Some((seconds, token)) = hold {
+            self.schedule_textbar_hold(seconds, token);
+        }
+    }
+
+    /// 排文字条保留期：到点把框收掉（球早一步已经收回）。
+    fn schedule_textbar_hold(&self, seconds: f64, token: u64) {
+        let weak = self.weak_self.lock().clone();
+        let spawned = std::thread::Builder::new().name("voicebar-textbar-hold".into()).spawn(move || {
+            std::thread::sleep(Duration::from_secs_f64(seconds));
+            if let Some(shared) = weak.upgrade() {
+                shared.on_textbar_expired(token);
+            }
+        });
+        if let Err(ex) = spawned {
+            get_logger("apps.voicebar").warning(format!("文字条保留定时线程起不来({ex}),本次自动消失作废"));
+        }
+    }
+
+    fn on_textbar_expired(&self, token: u64) {
+        {
+            let mut st = self.state.lock();
+            // token 对不上 = 期间有新一轮录音顶掉了它。
+            if st.closed || !st.textbar_held || st.textbar_token != token {
+                return;
+            }
+            st.textbar_held = false;
+            st.bar_text.clear();
+        }
+
+        self.emit_textbar_visibility(false);
     }
 
     // ------------------------------------------------------------ 事件分发
@@ -1049,7 +1131,13 @@ impl Shared {
         // 文字条文本与推送同源写入：屏幕上演什么，选区复制就取什么。
         {
             let mut st = self.state.lock();
-            st.bar_text = bar_text_of(mode, payload, st.show_preview);
+            // 框还在保留期：屏幕上的框仍是上一轮的内容，bar_text 必须跟着屏幕走，
+            // 不能被空载荷清掉（新一轮录音进来之前 textbar_held 已经是 false，
+            // 那时照常覆写）。
+            let keep = st.textbar_held;
+            if !keep {
+                st.bar_text = bar_text_of(mode, payload, st.show_preview);
+            }
         }
 
         let targets: Vec<ModeCb> = self.listeners.lock().display_mode.clone();
@@ -1090,6 +1178,13 @@ impl Shared {
         let targets: Vec<BoolCb> = self.listeners.lock().orb_visibility.clone();
         for cb in targets {
             guarded("orb_visibility", || cb(visible));
+        }
+    }
+
+    fn emit_textbar_visibility(&self, visible: bool) {
+        let targets: Vec<BoolCb> = self.listeners.lock().textbar_visibility.clone();
+        for cb in targets {
+            guarded("textbar_visibility", || cb(visible));
         }
     }
 
@@ -1453,6 +1548,63 @@ mod tests {
         assert_eq!(presenter.current_mode(), "rejected_bounce");
         std::thread::sleep(Duration::from_millis(900));
         assert_eq!(presenter.current_mode(), "orb", "到点回球");
+    }
+
+    #[test]
+    fn 球立刻收回_文字条按保留表多留一段() {
+        let core = FakeCore::new();
+        let (presenter, _log) = make(Arc::clone(&core));
+        presenter.install();
+
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&seen);
+        presenter.on_textbar_visibility(move |v| sink.lock().push(v));
+        assert_eq!(seen.lock().as_slice(), [false], "订阅即投递当前值");
+
+        *core.last_text.lock() = "你好".to_string();
+        core.with_state(AppStates::RECORDING);
+        core.with_state(AppStates::PROCESSING);
+        core.with_state(AppStates::IDLE);
+
+        // 球那张表是 0：文字一注入就收回；框进保留期。
+        std::thread::sleep(Duration::from_millis(200));
+        assert_eq!(presenter.current_mode(), "orb", "球立刻收回");
+        assert_eq!(seen.lock().as_slice(), [false, true], "框进入保留期");
+        // 框还在屏幕上：选区复制取到的仍是这一轮的内容。
+        assert_eq!(presenter.bar_selection(0, 2).as_deref(), Some("你好"));
+
+        // 成功态的保留是 1.5s。
+        std::thread::sleep(Duration::from_millis(1600));
+        assert_eq!(seen.lock().as_slice(), [false, true, false], "保留期结束，框消失");
+        assert!(presenter.bar_selection(0, 2).is_none(), "框没了就没有可选文本");
+    }
+
+    #[test]
+    fn 多轮连说时新一轮顶掉上一条文字条() {
+        let core = FakeCore::new();
+        let (presenter, _log) = make(Arc::clone(&core));
+        presenter.install();
+
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&seen);
+        presenter.on_textbar_visibility(move |v| sink.lock().push(v));
+
+        *core.last_text.lock() = "第一轮".to_string();
+        core.with_state(AppStates::RECORDING);
+        core.with_state(AppStates::PROCESSING);
+        core.with_state(AppStates::IDLE);
+        std::thread::sleep(Duration::from_millis(200));
+        assert_eq!(seen.lock().as_slice(), [false, true], "上一条进了保留期");
+
+        // 上一条还在保留期，新一轮就开口了。
+        core.with_state(AppStates::RECORDING);
+        assert_eq!(seen.lock().as_slice(), [false, true, false], "新一轮当场顶掉上一条");
+        assert!(presenter.bar_selection(0, 3).is_none(), "框上已经是这一轮的内容");
+
+        // 上一条那张保留表到点也不能再动这一轮。
+        std::thread::sleep(Duration::from_millis(1600));
+        assert_eq!(seen.lock().as_slice(), [false, true, false], "旧表到点作废");
+        assert_eq!(presenter.current_mode(), "recording");
     }
 
     #[test]

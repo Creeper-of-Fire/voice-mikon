@@ -91,6 +91,34 @@ impl DisplayProtocol {
     pub fn dwell_for(key: &str) -> Option<f64> {
         Self::dwell_seconds().get(key).copied().flatten()
     }
+
+    /// 文字条保留表：**整个项目只有这一份**。
+    ///
+    /// 球与文字条是**两条**计时，共用同一批键：dwell 表管"球什么时候收回"，
+    /// 这张表管"球收回之后框再留多久"。到点回 orb 时按排表时的键查这张表。
+    ///
+    /// 值就是球 dwell 改成 0 之前的那张表（用户实测后拍板：框的延迟
+    /// "跟现在时间差不多长"）。带原文的错误态同样不排 —— 原文得一直留着
+    /// 等用户复制走。
+    pub fn textbar_hold_seconds() -> &'static HashMap<&'static str, Option<f64>> {
+        static TABLE: std::sync::OnceLock<HashMap<&'static str, Option<f64>>> = std::sync::OnceLock::new();
+        TABLE.get_or_init(|| {
+            let mut m = HashMap::new();
+            m.insert(DisplayModes::RESULT, Some(1.5));
+            // **无原文**的错误：错误文案要让人看清，框留久一点。
+            m.insert(DisplayModes::ERROR, Some(4.5));
+            m.insert(DisplayModes::CANCELLED, Some(1.0));
+            m.insert(DisplayModes::REJECTED, Some(0.6));
+            // 带原文的错误态：不排（球本来也不收回，框跟着常驻）。
+            m.insert(DisplayModes::ERROR_WITH_TEXT, None);
+            m
+        })
+    }
+
+    /// 取文字条保留秒数；键不存在或值为 `None` 表示"不排（框常驻）"。
+    pub fn textbar_hold_for(key: &str) -> Option<f64> {
+        Self::textbar_hold_seconds().get(key).copied().flatten()
+    }
 }
 
 /// 一条显示状态的载荷。

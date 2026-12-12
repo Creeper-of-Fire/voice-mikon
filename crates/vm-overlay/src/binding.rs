@@ -104,6 +104,8 @@ struct State {
     orb_enabled: bool,
     /// 这一轮的胶囊正在显示（`recording` 起、回到 `orb` 止）。
     round_active: bool,
+    /// 文字条还在保留期（球收回了、框还留着）：窗口不能藏。
+    textbar_held: bool,
     /// 窗口当前的物理矩形（接线层推给宿主的 / 拖拽后读回来的）。
     bounds: PxRect,
 }
@@ -171,6 +173,8 @@ pub fn install(presenter: Arc<VoiceBarPresenter>, hooks: Hooks) -> OverlayBindin
     let s = Arc::clone(&shared);
     presenter.on_preview_enabled(move |enabled| s.on_preview_enabled(enabled));
     let s = Arc::clone(&shared);
+    presenter.on_textbar_visibility(move |visible| s.on_textbar_visibility(visible));
+    let s = Arc::clone(&shared);
     presenter.on_notification(move |note| s.on_notification(note));
 
     spawn_foreground_watch(Arc::clone(&shared));
@@ -214,7 +218,8 @@ impl Shared {
                     // 就没东西可收，乱发一次 Hide 反而会把常驻的球一起藏掉。
                     let was_active = state.round_active;
                     state.round_active = false;
-                    hide_window = was_active && !state.orb_enabled;
+                    // 文字条还在保留期时窗口不能藏（无球档也一样）。
+                    hide_window = was_active && !state.orb_enabled && !state.textbar_held;
                 }
                 _ => {}
             }
@@ -280,6 +285,23 @@ impl Shared {
         capsule::set_preview_enabled(enabled);
     }
 
+    /// 文字条保留期（球收回了，框再留一会儿；留多久由 presenter 的保留表定）。
+    fn on_textbar_visibility(&self, visible: bool) {
+        if self.is_closed() {
+            return;
+        }
+        let hide_window = {
+            let mut state = self.lock_state();
+            state.textbar_held = visible;
+            // 无球档：球一收回窗口就藏；框还在保留期就得等它自己消失。
+            !visible && !state.orb_enabled && state.mode == DisplayModes::ORB
+        };
+        capsule::set_textbar_held(visible);
+        if hide_window {
+            capsule::hide();
+        }
+    }
+
     /// 球显隐（界面形态切换）。true = 摆好位置露球；false = 收球。
     fn on_orb_visibility(&self, visible: bool) {
         if self.is_closed() {
@@ -288,8 +310,9 @@ impl Shared {
         let hide_window = {
             let mut state = self.lock_state();
             state.orb_enabled = visible;
-            // 正在录音时这一轮的胶囊还得留着（对齐 C# 的 HideOrb）。
-            !visible && !state.round_active
+            // 正在录音时这一轮的胶囊还得留着（对齐 C# 的 HideOrb）；
+            // 文字条还在保留期时同理。
+            !visible && !state.round_active && !state.textbar_held
         };
         capsule::set_orb_mode(visible);
         if visible {

@@ -96,6 +96,11 @@ pub fn set_preview_enabled(enabled: bool) {
     host::post::<CapsuleWindow>(Command::SetPreviewEnabled(enabled));
 }
 
+/// 文字条保留期：球收回了，框再留一会儿（留多久由 presenter 的文字条保留表定）。
+pub fn set_textbar_held(held: bool) {
+    host::post::<CapsuleWindow>(Command::SetTextbarHeld(held));
+}
+
 /// 常驻悬浮球模式：关掉就是「按热键才弹胶囊」的老样子。
 pub fn set_orb_mode(enabled: bool) {
     host::post::<CapsuleWindow>(Command::SetOrbMode(enabled));

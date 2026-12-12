@@ -283,6 +283,10 @@ pub enum Command {
     SetTheme(crate::look::Tone),
     /// 实时预览文字条是否显示。
     SetPreviewEnabled(bool),
+    /// 文字条保留期：球已经收回，框再留一会儿（false = 保留期结束）。
+    ///
+    /// 留多久由 presenter 的文字条保留表说了算，这里只演。
+    SetTextbarHeld(bool),
     /// 常驻悬浮球模式：关掉就是"按热键才弹胶囊"的老样子。
     SetOrbMode(bool),
     /// 宿主把窗口摆到了新位置（拖拽后回报）。
@@ -433,6 +437,8 @@ pub struct Capsule<L> {
     /// 模型加载中：球上转圈。
     loading: bool,
     preview_enabled: bool,
+    /// 文字条保留期：球已经收回，框按 presenter 的保留表再留一会儿。
+    textbar_held: bool,
 
     /// 文字条正文（空 = 显示占位符）。
     text: String,
@@ -529,6 +535,7 @@ impl<L> Capsule<L> {
             expanded: false,
             loading: false,
             preview_enabled: true,
+            textbar_held: false,
             text: String::new(),
             report: String::new(),
             text_kind: TextKind::Normal,
@@ -665,12 +672,8 @@ impl<L> Capsule<L> {
             if expanded { 0.0 } else { ICON_IN_DELAY_S },
             Curve::Ease,
         );
-        self.textbar.go(
-            if expanded { 1.0 } else { 0.0 },
-            TEXT_FADE_S,
-            0.0,
-            Curve::Ease,
-        );
+        // 文字条跟着"展不展开"走，但保留期里球收回它不动（见 textbar_target）。
+        self.textbar.go(self.textbar_target(), TEXT_FADE_S, 0.0, Curve::Ease);
         if !expanded {
             self.selection = None;
             self.selecting = false;
@@ -678,7 +681,16 @@ impl<L> Capsule<L> {
     }
 
     fn shows_textbar(&self) -> bool {
-        self.preview_enabled && self.expanded
+        self.preview_enabled && (self.expanded || self.textbar_held)
+    }
+
+    /// 文字条不透明度的目标值：与 shows_textbar 同一个判据。
+    fn textbar_target(&self) -> f32 {
+        if self.shows_textbar() {
+            1.0
+        } else {
+            0.0
+        }
     }
 
     // ---- 布局 ----
@@ -980,7 +992,13 @@ impl<L> Capsule<L> {
         match mode {
             Mode::Orb => {
                 self.bar_countdown = None;
-                self.reset_error_flags();
+                // 胶囊收回了，按钮与 ✕ 的语义跟着没；框若还在保留期，它的内容与配色
+                // 原样留着（球没了、框还在），新一轮录音才清场。
+                self.dismissable = false;
+                self.can_copy = false;
+                if !self.textbar_held {
+                    self.reset_error_flags();
+                }
                 self.label = None;
                 self.set_expanded(false);
             }
@@ -1188,6 +1206,16 @@ impl<T: TextEngine> OverlayModel<T> for Capsule<T::Layout> {
                 self.text_kind = TextKind::Normal;
                 self.selection = None;
                 self.measure_text(cx.text);
+                self.textbar.go(self.textbar_target(), TEXT_FADE_S, 0.0, Curve::Ease);
+                vec![WindowOp::Redraw]
+            }
+            Command::SetTextbarHeld(held) => {
+                self.textbar_held = held;
+                if !held {
+                    self.selection = None;
+                    self.selecting = false;
+                }
+                self.textbar.go(self.textbar_target(), TEXT_FADE_S, 0.0, Curve::Ease);
                 vec![WindowOp::Redraw]
             }
             Command::SetOrbMode(enabled) => {
@@ -1199,7 +1227,7 @@ impl<T: TextEngine> OverlayModel<T> for Capsule<T::Layout> {
                     self.color.snap(1.0);
                     self.content.snap(1.0);
                     self.icon.snap(0.0);
-                    self.textbar.snap(1.0);
+                    self.textbar.snap(self.textbar_target());
                 } else {
                     self.set_expanded(self.mode == Mode::Recording);
                 }
@@ -1392,23 +1420,29 @@ impl<T: TextEngine> OverlayModel<T> for Capsule<T::Layout> {
             return map;
         }
         map.set_hover(self.hover);
-        if self.orb_mode && !self.expanded {
+        if !self.expanded {
             // 球形态：只有球那一小块可交互。圆形靠宿主的像素 alpha 命中测试成立，
             // 这里给的是它的外接矩形（宿主把圆外的透明像素挡掉）。
-            let center = orb::orb_center();
-            let half = orb::ORB_SIZE / 2.0;
-            map.push(
-                ID_ORB,
-                Rect::new(
-                    center.x - half,
-                    center.y - half,
-                    center.x + half,
-                    center.y + half,
-                ),
-                HitKind::DraggableButton,
-            );
-            // 5px 判据：区分"点球录音"和"拖球挪位置"。
-            map.set_drag_threshold(orb::ORB_DRAG_THRESHOLD);
+            // 文字条若还在保留期（球收回了、框还在），它照样可选中复制。
+            if self.shows_textbar() {
+                map.push(ID_TEXT, self.text_rect(), HitKind::Text);
+            }
+            if self.orb_mode {
+                let center = orb::orb_center();
+                let half = orb::ORB_SIZE / 2.0;
+                map.push(
+                    ID_ORB,
+                    Rect::new(
+                        center.x - half,
+                        center.y - half,
+                        center.x + half,
+                        center.y + half,
+                    ),
+                    HitKind::DraggableButton,
+                );
+                // 5px 判据：区分"点球录音"和"拖球挪位置"。
+                map.set_drag_threshold(orb::ORB_DRAG_THRESHOLD);
+            }
             return map;
         }
         let (cancel, content, right) = self.pill_parts();
@@ -1973,6 +2007,80 @@ mod tests {
             baselines[0] != baselines[1],
             "基线必须随字体度量变化，不能是常数"
         );
+    }
+
+    #[test]
+    fn 球收回后文字条在保留期里照常显示也照常能选中() {
+        use crate::testing::{FakeLayout, FakeText};
+        use std::rc::Rc;
+
+        let now = Instant::now();
+        let text = FakeText;
+        let cx = |at: Instant| Cx {
+            now: at,
+            dpi: 96,
+            area: PxRect::default(),
+            text: &text,
+        };
+        let mut model = Capsule::<Rc<FakeLayout>>::new(96, &Look::WINDOWS_LEGACY, now);
+        OverlayModel::<FakeText>::apply(&mut model, Command::SetOrbMode(true), &cx(now));
+        OverlayModel::<FakeText>::apply(&mut model, Command::Show, &cx(now));
+        OverlayModel::<FakeText>::apply(
+            &mut model,
+            Command::SetMode {
+                mode: Mode::Recording,
+                payload: Payload::default(),
+            },
+            &cx(now),
+        );
+        OverlayModel::<FakeText>::apply(
+            &mut model,
+            Command::SetMode {
+                mode: Mode::ResultTerminal,
+                payload: Payload {
+                    text: "你好".into(),
+                    ..Payload::default()
+                },
+            },
+            &cx(now),
+        );
+        assert!(model.is_expanded());
+
+        // 先说"框留着"再推 orb —— 与 presenter 收回球时的推送顺序一致。
+        OverlayModel::<FakeText>::apply(&mut model, Command::SetTextbarHeld(true), &cx(now));
+        OverlayModel::<FakeText>::apply(
+            &mut model,
+            Command::SetMode {
+                mode: Mode::Orb,
+                payload: Payload::default(),
+            },
+            &cx(now),
+        );
+
+        assert!(!model.is_expanded(), "球照常收回");
+        assert!(model.shows_textbar(), "框还在保留期");
+        assert_eq!(model.text, "你好", "框上还是这一轮的内容");
+
+        // 命中：框可选中，球照常可点。
+        let hit = OverlayModel::<FakeText>::hit(&model);
+        let bar = model.text_rect();
+        assert_eq!(
+            hit.at((
+                (bar.left + bar.right) as i32 / 2,
+                (bar.top + bar.bottom) as i32 / 2
+            ))
+            .map(|region| region.id),
+            Some(ID_TEXT),
+        );
+        let center = orb::orb_center();
+        assert_eq!(
+            hit.at((center.x as i32, center.y as i32)).map(|region| region.id),
+            Some(ID_ORB),
+        );
+
+        // 保留期结束：框消失。
+        OverlayModel::<FakeText>::apply(&mut model, Command::SetTextbarHeld(false), &cx(now));
+        assert!(!model.shows_textbar());
     }
 
     /// 识别中的转圈是常驻动画：过渡全部落定之后仍必须要帧。

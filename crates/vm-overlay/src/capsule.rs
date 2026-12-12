@@ -11,7 +11,7 @@
 
 use crate::anim::{cubic_bezier, ease, Transition};
 use crate::canvas::{
-    Canvas, FontFamily, ParagraphAlign, SvgIcon, TextAlign, TextEngine, TextStyle,
+    Canvas, FontFamily, FontMetrics, ParagraphAlign, SvgIcon, TextAlign, TextEngine, TextStyle,
     UniformLineSpacing,
 };
 use crate::geom::{Color, Point, PxRect, Rect, Stroke, Transform};
@@ -61,6 +61,11 @@ const REPORT_PAD_BOTTOM: f32 = 6.0;
 const REPORT_MARGIN_BOTTOM: f32 = 8.0;
 /// 报告与正文之间的分隔线宽（border-bottom 1px）。
 const REPORT_DIVIDER: f32 = 1.0;
+/// 拿不到字体度量时基线的兜底：把 em 框按升部 / 降部平分。
+/// 只在 `TextEngine::font_metrics` 返回 `None` 时用。
+const FALLBACK_ASCENT: f32 = 0.8;
+/// 同上，兜底的降部占比。
+const FALLBACK_DESCENT: f32 = 0.2;
 /// 还没识别出内容时的占位。来源：capsule.js 的 `PLACEHOLDER`。
 const PLACEHOLDER: &str = "正在聆听…";
 
@@ -79,6 +84,11 @@ const PILL_PAD: f32 = 4.0;
 const PILL_GAP: f32 = 8.0;
 /// 胶囊边框宽（border 1px，画在 border-box 内侧）。
 const PILL_BORDER: f32 = 1.0;
+/// 胶囊内容区的高度（`.bar-content` 那一行：40 去掉上下边框与内边距）。
+///
+/// 状态文字与计时的**排版框**必须和绘制框一样高：两者都靠 `paragraph: Center`
+/// 垂直居中，排版框比绘制框高时文字会按排版框居中、相对胶囊整体偏下。
+const PILL_INNER_H: f32 = PILL_H - (PILL_BORDER + PILL_PAD) * 2.0;
 /// 胶囊里的按钮边长。来源：`.recording-pill button { width: 30px; height: 30px }`。
 const BTN: f32 = 30.0;
 /// .bar-content 的左右内边距。来源：`.bar-content { padding: 0 2px }`。
@@ -387,12 +397,11 @@ impl Tween {
     }
 }
 
-/// 文字条的量测结果：内容宽高、报告宽高、可见高与滚动量。
+/// 文字条的量测结果：盒子的宽与高（内容超出 max-height 的部分由绘制时的裁剪负责）。
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct TextBox {
     width: f32,
     height: f32,
-    scroll: f32,
 }
 
 /// 胶囊当前的配色（底 / 描边 / 字）。
@@ -734,7 +743,8 @@ impl<L> Capsule<L> {
         Rect::new(left, bottom - self.text_box.height, left + width, bottom)
     }
 
-    fn text_style() -> TextStyle<'static> {
+    /// 文字条的排版样式（不含行距）。行距要按字体度量推，见 `text_style`。
+    fn text_style_base() -> TextStyle<'static> {
         TextStyle {
             family: FontFamily::SystemUi,
             size: TEXT_SIZE,
@@ -742,17 +752,37 @@ impl<L> Capsule<L> {
             align: TextAlign::Leading,
             paragraph: ParagraphAlign::Near,
             wrap: true,
-            // CSS 的 line-height: 1.8 → 每行 25.2 DIP；基线距行顶按"行高 − 字号的一半 + 升部"算。
-            line_spacing: Some(UniformLineSpacing {
-                height: TEXT_SIZE * TEXT_LINE_HEIGHT,
-                baseline: (TEXT_SIZE * TEXT_LINE_HEIGHT - TEXT_SIZE) / 2.0 + TEXT_SIZE * 0.8,
-            }),
+            line_spacing: None,
         }
     }
 
-    /// 量文字条：宽度贴合最长一行，高度最多 TEXT_MAX_H，超出时内部滚动（贴底显示最新内容）。
+    /// 文字条的排版样式：CSS 的 `line-height: 1.8` → 每行 25.2 DIP。
+    ///
+    /// 基线落在行框的哪里由 CSS2.1 §10.8.1 的 half-leading 规则定：
+    /// `half-leading = (line-height − (ascent + descent)) / 2`，基线距行框顶 = `half-leading + ascent`。
+    /// ascent / descent 必须问排版要用的那个字体要（`TextEngine::font_metrics`）——
+    /// 按字号拍一个比例会把这个和当成常数，而它随字体变。
+    fn text_style(metrics: Option<FontMetrics>) -> TextStyle<'static> {
+        let line_height = TEXT_SIZE * TEXT_LINE_HEIGHT;
+        let (ascent, descent) = match metrics {
+            Some(metrics) => (metrics.ascent, metrics.descent),
+            None => (TEXT_SIZE * FALLBACK_ASCENT, TEXT_SIZE * FALLBACK_DESCENT),
+        };
+        TextStyle {
+            line_spacing: Some(UniformLineSpacing {
+                height: line_height,
+                baseline: (line_height - (ascent + descent)) / 2.0 + ascent,
+            }),
+            ..Self::text_style_base()
+        }
+    }
+
+    /// 量文字条：宽度贴合最长一行（`width: fit-content`），高度最多 TEXT_MAX_H。
+    ///
+    /// 超出 max-height 的部分不在这里滚动：CSS 的 `.textbar { overflow-y: auto }` 初始停在
+    /// **顶部**，失败报告靠 `position: sticky; top: 0` 钉在上面，正文从它下面开始往下排。
     fn measure_text<T: TextEngine<Layout = L>>(&mut self, text: &T) {
-        let style = Self::text_style();
+        let style = Self::text_style(text.font_metrics(&Self::text_style_base()));
         let inner_max = TEXT_MAX_W - TEXT_PAD_X * 2.0 - PILL_BORDER * 2.0;
         let shown = if self.text.trim().is_empty() && self.report.trim().is_empty() {
             PLACEHOLDER
@@ -778,13 +808,11 @@ impl<L> Capsule<L> {
             content_w = content_w.max(metrics.width);
             content_h += metrics.height;
         }
-        let inner_h = TEXT_MAX_H - TEXT_PAD_Y * 2.0 - PILL_BORDER * 2.0;
         let height = (content_h + TEXT_PAD_Y * 2.0 + PILL_BORDER * 2.0).min(TEXT_MAX_H);
         self.text_box = TextBox {
             width: (content_w + TEXT_PAD_X * 2.0 + PILL_BORDER * 2.0)
                 .clamp(TEXT_MIN_W, TEXT_MAX_W.min(CONTENT_MAX_W)),
             height,
-            scroll: (content_h - inner_h).max(0.0),
         };
     }
 
@@ -794,7 +822,7 @@ impl<L> Capsule<L> {
             return;
         };
         let style = paint::label_style(LABEL_SIZE, LABEL_WEIGHT);
-        let layout = paint::layout_label(text, &label, &style, LABEL_MAX_W, PILL_H);
+        let layout = paint::layout_label(text, &label, &style, LABEL_MAX_W, PILL_INNER_H);
         self.label_layout = layout.map(|layout| {
             let width = text.metrics(&layout).width;
             (layout, width)
@@ -813,7 +841,7 @@ impl<L> Capsule<L> {
         };
         let value = paint::format_elapsed(self.elapsed);
         self.timer_layout = text
-            .layout(&value, &style, 200.0, PILL_H)
+            .layout(&value, &style, 200.0, PILL_INNER_H)
             .map(|layout| {
                 let width = text.metrics(&layout).width;
                 (layout, width)
@@ -1087,6 +1115,21 @@ impl<L> Capsule<L> {
             || !self.textbar.settled()
             || self.transition.is_animating()
     }
+
+    /// 胶囊右侧的状态图标正在转圈（识别中）。
+    ///
+    /// 这是一条**常驻**动画：它不随任何过渡落定而停，帧节拍必须跟着它走。
+    /// 少了这一条，转圈只在状态切换与预览文字刷新时顺带画一帧，角度跟着预览的
+    /// 刷新节奏跳 —— 看上去就是"没真的转起来、一卡一卡"。
+    ///
+    /// CSS 只给 `processing` 挂 `bar-spin`：
+    /// `.recording-pill:not(.recording):not(.done):not(.error):not(.warning):not(.cancelled) .bar-state svg`
+    /// —— 被排除的正是其余五个阶段，`cancelled` 显示同一个 loader 图标但静止。
+    /// 有复制按钮时状态图标整块让位（`.error.can-copy .bar-state { display: none }`），
+    /// 那里没有可转的图标。
+    fn state_icon_spinning(&self) -> bool {
+        self.phase == Phase::Processing && !self.can_copy && self.content.value() > 0.004
+    }
 }
 
 impl<T: TextEngine> OverlayModel<T> for Capsule<T::Layout> {
@@ -1326,6 +1369,7 @@ impl<T: TextEngine> OverlayModel<T> for Capsule<T::Layout> {
             || self.bar_countdown.is_some()
             || orb_animating
             || self.bars_running()
+            || self.state_icon_spinning()
     }
 
     fn prepare_frame(&mut self, cx: &Cx<'_, T>) -> Option<FrameSpec> {
@@ -1488,7 +1532,7 @@ impl<L: Clone> Capsule<L> {
         )
     }
 
-    /// 正文的绘制原点：报告块之下、滚动之后（贴底显示最新内容）。
+    /// 正文的绘制原点：报告块之下（文字条从顶部往下排，见 `measure_text` 的说明）。
     fn body_origin(&self) -> Point {
         let inner = self.text_inner();
         let report_block = if self.report_height > 0.0 {
@@ -1496,7 +1540,7 @@ impl<L: Clone> Capsule<L> {
         } else {
             0.0
         };
-        Point::new(inner.left, inner.top + report_block - self.text_box.scroll)
+        Point::new(inner.left, inner.top + report_block)
     }
 
     /// 画一个 lucide 描边图标：stroke-width 2、圆头圆角（capsule.html 的 svg 属性）。
@@ -1567,7 +1611,18 @@ impl<L: Clone> Capsule<L> {
                 continue;
             }
             let target = self.bar_targets[index];
-            let height = WAVE_SILENT_H + (target - WAVE_SILENT_H) * grow;
+            // **只有最新的那根条**（年龄 0）从静音高度长到目标 —— 对应 capsule.js 里
+            // 「先 `transition: none` 设成静音高度，再恢复过渡让它长上去」那一段。
+            //
+            // 其余条的高度在出生时（`advance_bar`）就定好了，之后**只平移**。
+            // ⚠ 要是让它们也吃这个 `grow`，而 `bar_tick_elapsed` 每 tick 都归零，
+            // 整排条就会在每个 tick 重新「展开」一次 —— 看上去就是边挪边上下跳、
+            // 展开又收起（实测反馈）。位置过渡（`shift`）才该归全体条。
+            let height = if *age == 0 {
+                WAVE_SILENT_H + (target - WAVE_SILENT_H) * grow
+            } else {
+                target
+            };
             // 左侧渐隐改的是条子**自己的 alpha**，底色怎么变都跟它无关。
             let fade = ((left - rect.left) / WAVE_FADE_W).clamp(0.0, 1.0);
             // 静音条画灰色，别让人以为一直在响。
@@ -1723,11 +1778,17 @@ impl<L: Clone> Capsule<L> {
             );
             match self.phase {
                 Phase::Recording => {
+                    // 形变期间胶囊还没长到 fit-content 宽度，内容区比内容窄：
+                    // CSS 的 `.bar-content { justify-content: center }` 让内容在内容区里
+                    // 居中 —— 内容区窄于内容时两侧**等量溢出**（左半被胶囊的 overflow 裁掉），
+                    // 不是靠左排。落定后内容区宽 = fit 宽，偏移归零。
+                    let fit = CONTENT_PAD_X * 2.0 + WAVE_W + self.timer_width();
+                    let row_left = content.left + (content.width() - fit) / 2.0;
                     let wave_top = content.top + (content.height() - WAVE_H) / 2.0;
                     let wave = Rect::new(
-                        content.left + CONTENT_PAD_X,
+                        row_left + CONTENT_PAD_X,
                         wave_top,
-                        content.left + CONTENT_PAD_X + WAVE_W,
+                        row_left + CONTENT_PAD_X + WAVE_W,
                         wave_top + WAVE_H,
                     );
                     self.draw_wave(canvas, wave, palette, content_alpha);
@@ -1766,10 +1827,13 @@ impl<L: Clone> Capsule<L> {
                 }
                 _ => {
                     if let Some((layout, width)) = &self.label_layout {
+                        // 同录音态：内容在内容区里居中（见上面 `.bar-content` 的说明）。
+                        let fit = CONTENT_PAD_X * 2.0 + LABEL_PAD_X * 2.0 + width;
+                        let row_left = content.left + (content.width() - fit) / 2.0;
                         let label_rect = Rect::new(
-                            content.left + CONTENT_PAD_X,
+                            row_left + CONTENT_PAD_X,
                             content.top,
-                            content.left + CONTENT_PAD_X + LABEL_PAD_X * 2.0 + width,
+                            row_left + CONTENT_PAD_X + LABEL_PAD_X * 2.0 + width,
                             content.bottom,
                         );
                         paint::draw_label_layout(
@@ -1796,6 +1860,8 @@ impl<L: Clone> Capsule<L> {
                             content_alpha,
                         );
                     } else {
+                        // processing 与 cancelled 共用 loader 图标，但只有 processing 在转
+                        // （CSS 的 bar-spin 选择器把 cancelled 排除在外，见 `state_icon_spinning`）。
                         let (bg, fg, icon, spin) = match self.phase {
                             Phase::Done => (palette.wave, palette.wave_fg, &STOP_ICON, 0.0),
                             Phase::Error => (palette.state_bg, palette.err_icon, &INFO_ICON, 0.0),
@@ -1804,7 +1870,11 @@ impl<L: Clone> Capsule<L> {
                                 palette.state_bg,
                                 palette.wave,
                                 &orb::LOADER_ICON,
-                                orb::spin_angle(elapsed),
+                                if self.state_icon_spinning() {
+                                    orb::spin_angle(elapsed)
+                                } else {
+                                    0.0
+                                },
                             ),
                         };
                         let center = Point::new(
@@ -1862,5 +1932,113 @@ mod tests {
         assert!((Capsule::<()>::map_height(0.75) - 18.0).abs() < 1e-4);
         assert!((Capsule::<()>::map_height(1.0) - 20.0).abs() < 1e-4);
         assert_eq!(Capsule::<()>::map_height(2.0), WAVE_MAX_H);
+    }
+
+    /// 行距的基线按 CSS2.1 §10.8.1 的 half-leading 规则从**字体度量**推出：
+    /// `half-leading = (line-height − (ascent + descent)) / 2`，基线距行框顶 = `half-leading + ascent`。
+    ///
+    /// 行高是定值（`line-height: 1.8` → 25.2 DIP），变的是 content area 在行框里的位置 ——
+    /// 所以基线必须跟着度量走。这条只锁公式关系，不锁任何具体字体的度量值，
+    /// 也不锁"文字看起来在不在正中"：后者取决于墨迹在 em 框里的位置，不是行距能决定的。
+    #[test]
+    fn the_line_baseline_follows_the_font_metrics() {
+        let line_height = TEXT_SIZE * TEXT_LINE_HEIGHT;
+        let metrics = [
+            FontMetrics {
+                ascent: TEXT_SIZE,
+                descent: TEXT_SIZE * 0.25,
+            },
+            FontMetrics {
+                ascent: TEXT_SIZE * 1.0156,
+                descent: TEXT_SIZE * 0.2544,
+            },
+        ];
+        let baselines: Vec<f32> = metrics
+            .iter()
+            .map(|metrics| {
+                let style = Capsule::<()>::text_style(Some(*metrics));
+                let spacing = style.line_spacing.expect("文字条一定设行距");
+                assert!((spacing.height - line_height).abs() < 1e-4);
+                let expected =
+                    (line_height - (metrics.ascent + metrics.descent)) / 2.0 + metrics.ascent;
+                assert!(
+                    (spacing.baseline - expected).abs() < 1e-4,
+                    "基线 {} 应为 {expected}",
+                    spacing.baseline
+                );
+                spacing.baseline
+            })
+            .collect();
+        assert!(
+            baselines[0] != baselines[1],
+            "基线必须随字体度量变化，不能是常数"
+        );
+    }
+
+    /// 识别中的转圈是常驻动画：过渡全部落定之后仍必须要帧。
+    ///
+    /// 少了这一条，转圈只在状态切换与预览文字刷新时顺带画一帧 —— 角度跟着预览的
+    /// 刷新节奏跳，看上去就是"没真的转起来、一卡一卡"。
+    #[test]
+    fn the_processing_loader_keeps_requesting_frames_after_every_transition_settles() {
+        use crate::testing::{FakeLayout, FakeText};
+        use std::rc::Rc;
+        use std::time::Duration;
+
+        let now = Instant::now();
+        let text = FakeText;
+        let cx = |at: Instant| Cx {
+            now: at,
+            dpi: 96,
+            area: PxRect::default(),
+            text: &text,
+        };
+        let mut model = Capsule::<Rc<FakeLayout>>::new(96, &Look::WINDOWS_LEGACY, now);
+        OverlayModel::<FakeText>::apply(&mut model, Command::SetOrbMode(false), &cx(now));
+        OverlayModel::<FakeText>::apply(&mut model, Command::Show, &cx(now));
+        // 推够帧，让窗口淡入与各条过渡全部落定。
+        let settle = |model: &mut Capsule<Rc<FakeLayout>>| {
+            for step in 1..=40 {
+                let at = now + Duration::from_millis(step * 16);
+                OverlayModel::<FakeText>::on_frame(model, 0.016, &cx(at));
+            }
+        };
+        let settled = now + Duration::from_millis(640);
+
+        OverlayModel::<FakeText>::apply(
+            &mut model,
+            Command::SetMode {
+                mode: Mode::Processing,
+                payload: Payload::default(),
+            },
+            &cx(now),
+        );
+        settle(&mut model);
+        assert!(model.state_icon_spinning());
+        assert!(
+            OverlayModel::<FakeText>::wants_frames(&model, settled),
+            "识别中的转圈必须持续要帧，否则它只在预览文字刷新时顺带画一帧"
+        );
+
+        for mode in [
+            Mode::ResultTerminal,
+            Mode::ErrorTerminal,
+            Mode::CancelledTerminal,
+        ] {
+            OverlayModel::<FakeText>::apply(
+                &mut model,
+                Command::SetMode {
+                    mode,
+                    payload: Payload::default(),
+                },
+                &cx(now),
+            );
+            settle(&mut model);
+            assert!(!model.state_icon_spinning(), "{mode:?} 的状态图标是静止的");
+            assert!(
+                !OverlayModel::<FakeText>::wants_frames(&model, settled),
+                "{mode:?} 不该空转帧"
+            );
+        }
     }
 }

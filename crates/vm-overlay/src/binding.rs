@@ -704,13 +704,38 @@ const KEY_QUERY_VALUE: u32 = 0x0001;
 /// `REG_DWORD`。
 const REG_DWORD: u32 = 4;
 
+/// 主题设置所在的键。⚠ **不含**结尾 NUL —— 由 [`wide_nul`] 统一补。
+///
+/// 路径里的反斜杠写 `\\`，结尾的 NUL 写 `\0`；写成 `\\0` 是"反斜杠 + 字符 0"，不是终止符
+/// —— 缓冲区没有终止符时 Win32 会顺着内存读下去，查到一个不存在的键后**静默**回落深色。
+const PERSONALIZE_KEY: &str =
+    "Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize";
+/// 应用主题值名：`1` = 应用用浅色，`0` = 应用用深色。
+const LIGHT_THEME_VALUE: &str = "AppsUseLightTheme";
+
+/// `&str` → 以 NUL 结尾的 UTF-16（给 Win32 入参用）。
+///
+/// 手写 `"\0"` 太容易写成 `"\\0"`（那不是终止符），所以统一从这里取，调用方不再自己拼结尾。
+fn wide_nul(text: &str) -> Vec<u16> {
+    text.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+/// 注册表查询结果 → 色调。
+///
+/// 抽成纯函数是为了能脱离本机注册表单测：测试不该依赖跑它的那台机器是亮是暗。
+fn tone_from_registry(status: i32, ty: u32, value: u32) -> Tone {
+    // 读不到（键不存在 / 权限不足 / 类型不是 DWORD）一律按深色 —— capsule.css 的深色是基准。
+    if status == 0 && ty == REG_DWORD && value != 0 {
+        Tone::Light
+    } else {
+        Tone::Dark
+    }
+}
+
 /// 系统当前用的是浅色还是深色（读不到就按深色 —— capsule.css 的深色是基准）。
 fn system_tone() -> Tone {
-    let sub_key: Vec<u16> =
-        "Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize\\0"
-            .encode_utf16()
-            .collect();
-    let name: Vec<u16> = "AppsUseLightTheme\0".encode_utf16().collect();
+    let sub_key = wide_nul(PERSONALIZE_KEY);
+    let name = wide_nul(LIGHT_THEME_VALUE);
     let mut key: *mut c_void = std::ptr::null_mut();
     // SAFETY: 两个字符串都以 NUL 结尾；出参指向栈上的指针，Win32 只写这一个值。
     let status = unsafe {
@@ -743,11 +768,7 @@ fn system_tone() -> Tone {
     unsafe {
         RegCloseKey(key);
     }
-    if status == 0 && ty == REG_DWORD && value != 0 {
-        Tone::Light
-    } else {
-        Tone::Dark
-    }
+    tone_from_registry(status, ty, value)
 }
 
 // ---------------------------------------------------------------- 前台观察线程
@@ -825,4 +846,38 @@ mod tests {
         assert_eq!(resolve_tone("light"), Tone::Light);
         assert_eq!(resolve_tone(" DARK "), Tone::Dark);
     }
+
+    /// 注册表结果 → 色调：读不到一律回落深色（capsule.css 的深色是基准）。
+    #[test]
+    fn registry_result_maps_to_tone() {
+        assert_eq!(tone_from_registry(0, REG_DWORD, 1), Tone::Light);
+        assert_eq!(tone_from_registry(0, REG_DWORD, 0), Tone::Dark);
+        // 键不存在（ERROR_FILE_NOT_FOUND）/ 权限不足：不能猜浅色。
+        assert_eq!(tone_from_registry(2, 0, 0), Tone::Dark);
+        // 类型不是 DWORD 时那个值不可信。
+        assert_eq!(tone_from_registry(0, 1, 1), Tone::Dark);
+    }
+
+    /// 传给 Win32 的两个串必须以 NUL 结尾 —— 少了它 RegOpenKeyExW 会去查一个不存在的键，
+    /// 然后**静默**回落深色（`"…\\0"` 是"反斜杠 + 字符 0"，不是终止符）。
+    #[test]
+    fn registry_strings_are_nul_terminated() {
+        for text in [PERSONALIZE_KEY, LIGHT_THEME_VALUE] {
+            let wide = wide_nul(text);
+            assert_eq!(wide.len(), text.encode_utf16().count() + 1);
+            assert_eq!(wide.last(), Some(&0), "{text:?} 必须以 NUL 结尾");
+            assert!(!text.ends_with("\\0"), "路径里不能混进字面的 \\0");
+        }
+    }
+
+    /// auto（以及认不出来的档位）必须跟随系统 —— 不写死本机是亮是暗。
+    #[test]
+    fn auto_follows_the_system_tone() {
+        assert_eq!(resolve_tone("auto"), system_tone());
+        assert_eq!(resolve_tone(" AUTO "), system_tone());
+        assert_eq!(resolve_tone("认不出来的档位"), system_tone());
+    }
+
+
+
 }

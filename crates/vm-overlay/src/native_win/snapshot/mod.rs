@@ -10,12 +10,15 @@
 //!   `manifest.txt`（每行 `case x y w h alpha`）；
 //! - `verify`：逐字节比对像素与上屏参数，不一致时写 `<case>.actual.png` 与
 //!   `<case>.diff.png`，全部场景跑完后汇总再失败；
-//! - 未设置（CI 默认）：只跑场景，断言该有内容的帧确有不透明像素、该透明的帧整窗透明。
+//! - 未设置（默认）：Smoke —— 只验证渲染链路自洽性（帧是新渲染的、DIB 尺寸与上屏尺寸
+//!   一致、该透明的整窗透明、该有内容的有不透明像素且整窗 alpha≠0），**不做像素回归**。
+//!   像素回归要先 `record` 录基准再 `verify`；基准目录默认不存在，所以 verify 从未跑过。
 //!
 //! 基准依赖本机的 D2D 软件光栅、DirectWrite 渲染参数与显示器布局，只在同一台
 //! 机器上有效，默认放在已 gitignore 的 `.local-data/native-overlay-snapshots/<window>/`；
 //! `VM_OVERLAY_SNAPSHOT_DIR` 可改指其他目录（worktree 指向主检出的基准）。
-//! 场景测试函数名一律以 `native_snapshot_` 开头，过滤器 `native_snapshot` 即可选中全部。
+//! 场景测试函数名一律以 `native_smoke_` 开头（默认跑的是冒烟，不是像素快照），过滤器
+//! `native_smoke` 即可选中全部 —— `record` / `verify` 下用同一个过滤器。
 //!
 //! 与 say-it 的差异：只保留 capsule / orb_menu / indicator 三类窗口的场景。
 
@@ -88,6 +91,11 @@ pub(super) struct Snapshots {
 }
 
 impl Snapshots {
+    /// `window` 是基准目录下的子目录名。
+    ///
+    /// Smoke（默认）只做渲染链路自洽性检查：帧是新渲染的、DIB 字节数与上屏尺寸一致、
+    /// 该透明的整窗透明、该有内容的既有不透明像素又有非零整窗 alpha。**它不做像素回归** ——
+    /// 像素比对只发生在 `verify`，而基准目录默认不存在，得先 `record` 录一份才会被跑到。
     pub(super) fn new(window: &'static str) -> Self {
         let mode = Mode::from_env();
         let root = std::env::var_os(DIR_ENV)
@@ -225,6 +233,7 @@ impl Snapshots {
         );
         let rgba = swap_red_blue(&capture.pixels);
         match self.mode {
+            // Smoke 不落盘也不比对像素：它验的是上面那些渲染链路断言（见 `Snapshots::new`）。
             Mode::Smoke => {}
             Mode::Record => {
                 let path = self.png_path(&case, "");

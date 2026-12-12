@@ -27,8 +27,13 @@ const ORIGIN: (i32, i32) = (100, 100);
 const SETTLE_MS: u64 = 900;
 const LEVELS: [f32; 6] = [0.1, 0.4, 0.8, 0.2, 0.6, 0.05];
 
+/// 渲染链路冒烟：驱动胶囊窗口过一遍关键状态，逐帧断言"帧是新渲染的、DIB 尺寸与上屏尺寸
+/// 一致、该透明的整窗透明、该有内容的有不透明像素且整窗 alpha≠0"。
+///
+/// **不比对像素内容**：像素回归要先 `VM_OVERLAY_SNAPSHOTS=record` 录基准、再 `verify` 比对，
+/// 而基准目录默认不存在，所以 verify 从未跑过。默认 `cargo test` 跑的只是这条冒烟。
 #[test]
-fn native_snapshot_capsule() {
+fn native_smoke_capsule() {
     let mut snaps = Snapshots::new("capsule");
     for dpi in [96, 144] {
         scenes(&mut snaps, dpi);

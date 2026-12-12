@@ -21,8 +21,11 @@ const SETTLE_MS: u64 = 320;
 const ORB: PxRect = PxRect::new(100, 400, 56, 56);
 const WORK: PxRect = PxRect::new(0, 0, 1920, 1040);
 
+/// 渲染链路冒烟（不比对像素）：验的是帧是新渲染的、该透明的整窗透明、该有内容的有不透明
+/// 像素且整窗 alpha≠0。像素回归需要先 `record` 再 `verify`，基准目录默认不存在，
+/// 所以从未跑过。详见 `Snapshots::new`。
 #[test]
-fn native_snapshot_indicator() {
+fn native_smoke_indicator() {
     let mut snaps = Snapshots::new("indicator");
     for dpi in [96, 144] {
         let mut s = snaps.session(DRIVER, dpi);

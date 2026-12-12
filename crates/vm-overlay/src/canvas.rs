@@ -33,6 +33,20 @@ pub enum ParagraphAlign {
     Center,
 }
 
+/// 排版所用字体的垂直度量（DIP）。
+///
+/// CSS 的 `line-height` 不是"把行高设成某个值"就完事：基线落在行框的哪里由 half-leading
+/// 规则定（CSS2.1 §10.8.1）—— `half-leading = (line-height − (ascent + descent)) / 2`，
+/// 基线距行框顶 = `half-leading + ascent`。两个值都来自**字体本身的度量**，
+/// 所以定行距之前必须先问字体要这两个数。
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct FontMetrics {
+    /// 基线以上的高度。
+    pub ascent: f32,
+    /// 基线以下的高度。
+    pub descent: f32,
+}
+
 /// 等同 DWRITE_LINE_SPACING_METHOD_UNIFORM：每行高 height，基线距行顶 baseline。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct UniformLineSpacing {
@@ -88,6 +102,13 @@ pub trait TextEngine {
         max_height: f32,
     ) -> Option<Self::Layout>;
     fn metrics(&self, layout: &Self::Layout) -> TextMetrics;
+
+    /// `style` 实际会用来排版的字体的垂直度量（DIP）。拿不到时返回 `None`，
+    /// 由调用方按 em 框兜底。
+    fn font_metrics(&self, style: &TextStyle<'_>) -> Option<FontMetrics> {
+        let _ = style;
+        None
+    }
 
     /// 布局坐标处最近的字符边界（UTF-16 索引）：点在某个字后半时落在它之后。
     fn hit_test(&self, layout: &Self::Layout, point: Point) -> u32 {

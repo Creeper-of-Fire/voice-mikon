@@ -103,6 +103,14 @@ impl TextEngine for FakeText {
     fn metrics(&self, layout: &Self::Layout) -> TextMetrics {
         layout.metrics
     }
+    /// 假度量：故意不是 em 框的常见比例，这样"基线按度量推"与"按字号拍比例"
+    /// 两种实现能区分开。
+    fn font_metrics(&self, style: &TextStyle<'_>) -> Option<FontMetrics> {
+        Some(FontMetrics {
+            ascent: style.size,
+            descent: style.size * 0.25,
+        })
+    }
     fn hit_test(&self, layout: &Self::Layout, point: Point) -> u32 {
         let row = ((point.y / layout.line_height).floor().max(0.0) as usize)
             .min(layout.lines.len() - 1);

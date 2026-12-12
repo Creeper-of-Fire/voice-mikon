@@ -88,8 +88,11 @@ impl<L: Clone> Indicator<L> {
             family: FontFamily::SystemUi,
             size: TEXT_SIZE,
             weight: 400,
-            align: TextAlign::Center,
-            paragraph: ParagraphAlign::Center,
+            // 排版框远大于文字本身（`measure` 靠它拿到 fit-content 尺寸），所以对齐必须是
+            // leading / near：写成 center 的话文字会落到排版框正中 —— 也就是气泡外面去。
+            // CSS 的 `.orb-hint` 是 `width: fit-content`，文字本来就贴着盒子的左上角。
+            align: TextAlign::Leading,
+            paragraph: ParagraphAlign::Near,
             // white-space: nowrap —— 气泡是一句话，不换行。
             wrap: false,
             line_spacing: None,
@@ -333,4 +336,5 @@ mod tests {
         );
         assert!(!model.visible);
     }
+
 }

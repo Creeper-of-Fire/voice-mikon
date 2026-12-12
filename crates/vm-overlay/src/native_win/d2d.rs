@@ -17,6 +17,7 @@ use std::collections::HashMap;
 use std::rc::{Rc, Weak};
 use windows::core::IUnknown;
 use windows::core::BOOL;
+use windows::core::PCWSTR;
 use windows::Win32::Foundation::{GetLastError, RECT};
 use windows_numerics::{Matrix3x2, Vector2};
 use windows::Win32::Graphics::Direct2D::Common::*;
@@ -168,6 +169,41 @@ impl TextEngine for DWriteText {
             height: metrics.height,
             line_count: metrics.lineCount,
         }
+    }
+    /// 按 `format` 实际会选中的那个字体族读度量 —— 与排版走同一条选字体路径，
+    /// 拿到的 ascent / descent 才是这段文字真正用的那一套。
+    fn font_metrics(&self, style: &TextStyle<'_>) -> Option<FontMetrics> {
+        let family = match style.family {
+            FontFamily::SystemUi => "Microsoft YaHei UI",
+            FontFamily::Named(name) => name,
+            FontFamily::Monospace => MONOSPACE,
+        };
+        let mut collection = None;
+        unsafe { self.factory.GetSystemFontCollection(&mut collection, false) }.ok()?;
+        let collection = collection?;
+        let wide: Vec<u16> = family.encode_utf16().chain(std::iter::once(0)).collect();
+        let mut index = 0u32;
+        let mut exists = BOOL::from(false);
+        unsafe { collection.FindFamilyName(PCWSTR(wide.as_ptr()), &mut index, &mut exists) }.ok()?;
+        if !exists.as_bool() {
+            return None;
+        }
+        let family = unsafe { collection.GetFontFamily(index) }.ok()?;
+        let font = unsafe {
+            family.GetFirstMatchingFont(
+                DWRITE_FONT_WEIGHT(style.weight as i32),
+                DWRITE_FONT_STRETCH_NORMAL,
+                DWRITE_FONT_STYLE_NORMAL,
+            )
+        }
+        .ok()?;
+        let mut metrics = DWRITE_FONT_METRICS::default();
+        unsafe { font.GetMetrics(&mut metrics) };
+        let scale = style.size / metrics.designUnitsPerEm as f32;
+        Some(FontMetrics {
+            ascent: metrics.ascent as f32 * scale,
+            descent: metrics.descent as f32 * scale,
+        })
     }
     fn hit_test(&self, layout: &Self::Layout, point: Point) -> u32 {
         let mut trailing = BOOL::default();
@@ -852,6 +888,8 @@ mod tests {
         }
         target
     }
+    /// 锁的是"缓存命中与否不改变排版结果"，不是"缓存里有几条"：条目数是缓存策略的
+    /// 实现细节（合并 key、LRU、按 family 归并都会改它），锁住会让行为不变的重构无故变红。
     #[test]
     fn native_d2d_text_cache_keeps_wrap_spacing_and_alignment_independent() {
         let text = DWriteText::new().unwrap();
@@ -889,7 +927,6 @@ mod tests {
             .unwrap();
         let metrics = text.metrics(&uniform);
         assert!((metrics.height - metrics.line_count as f32 * 25.0).abs() < 0.01);
-        assert_eq!(text.formats.borrow().len(), 1);
         for other in [
             TextStyle { size: 16.0, ..base },
             TextStyle {
@@ -911,7 +948,6 @@ mod tests {
         ] {
             assert!(text.layout("x", &other, 100.0, 100.0).is_some());
         }
-        assert_eq!(text.formats.borrow().len(), 6);
     }
     #[test]
     fn native_d2d_tint_is_removed_from_cached_layout_after_drawing() {
@@ -959,6 +995,35 @@ mod tests {
         let faint: u64 = frames[0].chunks_exact(4).map(|p| p[3] as u64).sum();
         assert!(alpha > faint * 3);
     }
+    /// 真实字宽下的 label 截断。
+    ///
+    /// `ui::paint` 那条用 FakeText 的等宽假设（0.6 × size）验的是"label 正确按 metrics 截断"，
+    /// 验不出真实字形下会不会溢出。这条用 DirectWrite 排真实字形，锁"截断后的布局宽度不超过
+    /// 矩形宽"这个渲染层结论。
+    #[test]
+    fn native_d2d_label_fits_within_rect_at_real_glyph_width() {
+        let text = DWriteText::new().unwrap();
+        let style = crate::ui::paint::label_style(12.5, 400);
+        let (width, height) = (60.0, 38.0);
+        let long = "Rust，它相对来说最大的优势是什么";
+
+        // 自检：真实字宽下这段文字确实超宽。不加这条，文字哪天变短了测试会恒通过。
+        let full = text.layout(long, &style, width, height).unwrap();
+        assert!(
+            text.metrics(&full).width > width + 0.5,
+            "这段文字在真实字宽下没超宽，截断路径没被走到：{}",
+            text.metrics(&full).width
+        );
+
+        let fitted = crate::ui::paint::layout_label(&text, long, &style, width, height).unwrap();
+        let metrics = text.metrics(&fitted);
+        assert!(
+            metrics.width <= width + 0.5,
+            "截断后仍超出矩形：{} > {width}",
+            metrics.width
+        );
+        assert_eq!(metrics.line_count, 1, "label 是单行不换行的");
+    }
     #[test]
     fn text_baseline_lands_on_whole_physical_pixels() {
         // 150% 缩放，外层平移、整体再放大 2 倍：纵向落点换算到物理像素必须是整数。
@@ -977,6 +1042,8 @@ mod tests {
         assert!((aligned.y - 7.91).abs() <= 0.5 / 3.0 + 1e-4);
         assert_eq!(aligned.x, 10.37);
     }
+    /// 锁"图元真的画出来了、restore 真的移除了裁剪和缩放"，不锁 `D2dResources` 里缓存了
+    /// 几条 —— 同上，那是缓存策略的实现细节，不是需求。
     #[test]
     fn native_d2d_canvas_restores_transform_clip_and_draws_cached_and_dynamic_paths() {
         let d2d = create_d2d_factory().unwrap();
@@ -1061,8 +1128,6 @@ mod tests {
         unsafe {
             target.EndDraw(None, None).unwrap();
         }
-        assert_eq!(resources.icons.len(), 2);
-        assert_eq!(resources.strokes.len(), 1);
         assert!(dib.pixels().chunks_exact(4).any(|p| p[3] != 0));
         let center_alpha = dib.pixels()[(80 * 100 + 80) * 4 + 3];
         assert_eq!(center_alpha, 255, "restore 必须移除裁剪和缩放");

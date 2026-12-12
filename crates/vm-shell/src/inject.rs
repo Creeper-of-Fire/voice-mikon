@@ -25,7 +25,8 @@ use std::mem::size_of;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use vm_core::notify::NotificationHub;
+use vm_core::controller::kinds;
+use vm_core::notify::{NotificationHub, FIELD_TEXT};
 use vm_core::traits::{Clipboard, InjectResult, Injector};
 use vm_utils::{get_logger, Logger};
 use windows::Win32::Foundation::HWND;
@@ -237,9 +238,9 @@ impl Win32Injector {
                 if let Some(hub) = &self.notifier {
                     hub.publish(
                         "warning",
-                        "modifier_wait",
+                        kinds::MODIFIER_WAIT,
                         "松开修饰键后自动粘贴；按住 Ctrl 也可以直接粘贴",
-                        HashMap::from([("text".to_string(), final_text.to_string())]),
+                        HashMap::from([(FIELD_TEXT.to_string(), final_text.to_string())]),
                     );
                 }
             }

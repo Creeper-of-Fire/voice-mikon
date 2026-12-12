@@ -8,6 +8,7 @@
 //! LSTM 状态、显存碎片带到下一轮 —— 表现是"第二轮开始预览不出字"，
 //! 而这种错只在真机上出现。
 
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use parking_lot::Mutex;
@@ -176,11 +177,15 @@ pub type RecorderFactory = Box<dyn Fn(Option<i32>) -> RecorderHandle + Send + Sy
 /// 但工厂没给的话连引擎都造不出来，控制器不假装有。
 pub type PreviewEngineFactory = Box<dyn Fn(PreviewEngineSpec) -> Box<dyn StreamingEngine> + Send + Sync>;
 
-/// 录音留存：把原始音频存成 WAV（调试用）。
+/// 录音留存：把原始音频存成 WAV（调试用），返回**落盘路径**。
 ///
 /// 调试期需要**同一段真实录音**反复回放才能定位"预览零出字"这类问题
 /// （日志分不清是没喂进去还是没识别出来）。存盘失败绝不影响主流程。
-pub type RecordingSaver = Box<dyn Fn(&[i16], u32) + Send + Sync>;
+///
+/// 返回路径是为了让识别结果留档（`crate::transcript`）能记下配对的音频文件 ——
+/// 复盘时"音频 + 文本"按这个键一一对应，不靠两边时间戳碰运气对齐。
+/// `None` = 这一轮没存成（音频为空 / 存盘失败）。
+pub type RecordingSaver = Box<dyn Fn(&[i16], u32) -> Option<PathBuf> + Send + Sync>;
 
 /// 控制器的全部装配依赖。
 ///
@@ -208,6 +213,11 @@ pub struct ControllerDeps {
     pub mic_probe: Option<Arc<dyn MicProbe>>,
     pub preview_engine_factory: Option<PreviewEngineFactory>,
     pub recording_saver: Option<RecordingSaver>,
+    /// 识别结果留档的落盘路径（**高隐私**，见 `crate::transcript`）。
+    ///
+    /// 装配层不改它就是 `data/transcripts/transcripts.jsonl`；测试指到临时目录，
+    /// 不往仓库的 `data/` 里写东西。
+    pub transcript_log: PathBuf,
 }
 
 impl ControllerDeps {
@@ -228,7 +238,14 @@ impl ControllerDeps {
             mic_probe: None,
             preview_engine_factory: None,
             recording_saver: None,
+            transcript_log: vm_utils::Paths::transcripts_path(),
         }
+    }
+
+    /// 换掉识别结果留档的落盘路径（测试 / 特殊装配用）。
+    pub fn with_transcript_log(mut self, path: impl Into<PathBuf>) -> Self {
+        self.transcript_log = path.into();
+        self
     }
 
     pub fn with_notifier(mut self, notifier: NotificationHub) -> Self {

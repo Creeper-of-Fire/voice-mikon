@@ -3,9 +3,13 @@
 //! 逐字取自 `docs/core-api.md` §3 —— 上层（胶囊 / 面板 / presenter）按 kind 分支，
 //! 改一个字符就是改契约。
 //!
-//! 表里**全量**列出 19 个 kind，而不是"控制器自己发的那几个"：这张表是给
+//! 表里**全量**列出 24 个 kind，而不是"控制器自己发的那几个"：这张表是给
 //! 装配层 / 注入器实现 / 热键绑定共用的唯一出口，散在各处各写一份字符串的话，
 //! 迟早有人写错一个字，而错字的表现是"通知收得到但 UI 不分支"——最难查的那种。
+//!
+//! "全量"按**谁会发通知**算，不按"谁在 core 里发"算：托盘与附属工具的失败
+//! 由装配层（`vm-app`）发出，它们同样要进这张表 —— 表不全，就等于给了下一个
+//! 人一个"再写一个字面量"的理由。
 
 /// 命令被拒（已在录音 / 识别中 / 模型还在加载）。级别 error，带 `reason`。
 pub const RECORDING_REJECTED: &str = "recording_rejected";
@@ -47,9 +51,19 @@ pub const HOTKEY_INVALID: &str = "hotkey_invalid";
 pub const HOTKEY_FAILED: &str = "hotkey_failed";
 /// 热键触发的动作抛异常。带 `reason`。由热键绑定发出。
 pub const HOTKEY_CALLBACK_FAILED: &str = "hotkey_callback_failed";
+/// 托盘图标建不出来（菜单功能不可用，程序照常跑）。由装配层发出。
+pub const TRAY_FAILED: &str = "tray_failed";
+/// 拉起附属工具「屏幕画板」失败（拿不到程序目录 / spawn 失败）。由装配层发出。
+pub const SCREEN_PEN_LAUNCH_FAILED: &str = "screen_pen_launch_failed";
+/// 附属工具「屏幕画板」缺失（报出期望路径）。由装配层发出。
+pub const SCREEN_PEN_MISSING: &str = "screen_pen_missing";
+/// 拉起附属工具「二维码扫描」失败（拿不到程序目录 / spawn 失败）。由装配层发出。
+pub const QR_SCANNER_LAUNCH_FAILED: &str = "qr_scanner_launch_failed";
+/// 附属工具「二维码扫描」缺失（报出期望路径）。由装配层发出。
+pub const QR_SCANNER_MISSING: &str = "qr_scanner_missing";
 
 /// 全部 kind（给 UI / 测试做穷举校验用）。
-pub const ALL: [&str; 19] = [
+pub const ALL: [&str; 24] = [
     RECORDING_REJECTED,
     RECORDING_FAILED,
     RECORDING_TIMEOUT,
@@ -69,4 +83,9 @@ pub const ALL: [&str; 19] = [
     HOTKEY_INVALID,
     HOTKEY_FAILED,
     HOTKEY_CALLBACK_FAILED,
+    TRAY_FAILED,
+    SCREEN_PEN_LAUNCH_FAILED,
+    SCREEN_PEN_MISSING,
+    QR_SCANNER_LAUNCH_FAILED,
+    QR_SCANNER_MISSING,
 ];

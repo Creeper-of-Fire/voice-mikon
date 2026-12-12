@@ -92,6 +92,14 @@ impl Paths {
         Self::data_dir().join(".env")
     }
 
+    /// 识别结果留档（`data/transcripts/transcripts.jsonl`）—— **高隐私**。
+    ///
+    /// 用户说出口的原文只进这里，不进通知日志、不进运行日志（见 `vm_core::transcript`）。
+    /// 单独一个目录：用户要清掉自己的话，删这一个目录就够。
+    pub fn transcripts_path() -> PathBuf {
+        Self::data_dir().join("transcripts").join("transcripts.jsonl")
+    }
+
     /// 录音留存目录（调试用的原始音频）。
     ///
     /// 放在 `data/` 下面，跟着项目走 —— 见 portable 约定。
@@ -110,7 +118,14 @@ impl Paths {
 
     /// 确保数据目录存在（建不出来就算了，不拖垮程序）。
     pub fn ensure_dirs() {
-        for dir in [Self::data_dir(), Self::recordings_dir(), Self::webview_dir()] {
+        let dirs = [
+            Self::data_dir(),
+            Self::recordings_dir(),
+            Self::webview_dir(),
+            // 留档文件自己也会建目录；这里先建好，装配期就能看见目录在不在。
+            Self::transcripts_path().parent().map(Path::to_path_buf).unwrap_or_default(),
+        ];
+        for dir in dirs {
             let _ = std::fs::create_dir_all(dir);
         }
     }

@@ -31,6 +31,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Weak};
@@ -43,7 +44,8 @@ use vm_utils::get_logger;
 
 use crate::config::Config;
 use crate::levels::{LevelFrame, LevelPump};
-use crate::notify::NotificationHub;
+use crate::notify::{NotificationHub, FIELD_REASON, FIELD_TEXT};
+use crate::transcript::{self, TranscriptRecord};
 use crate::state::{AppState, AppStates, BackendHealth, CommandResult};
 use crate::traits::{AsrBackend, InjectResult, RecorderStopResult};
 
@@ -202,6 +204,7 @@ impl CoreController {
             mic_probe: deps.mic_probe,
             preview_engine_factory: deps.preview_engine_factory,
             recording_saver: deps.recording_saver,
+            transcript_log: deps.transcript_log,
             state: Mutex::new(StateSlot { snapshot, listeners: Vec::new() }),
             level_listeners: Mutex::new(Vec::new()),
             machine: Mutex::new(ControllerState::Starting),
@@ -403,6 +406,8 @@ struct Inner {
     mic_probe: Option<Arc<dyn crate::traits::MicProbe>>,
     preview_engine_factory: Option<PreviewEngineFactory>,
     recording_saver: Option<RecordingSaver>,
+    /// 识别结果留档的落盘路径（高隐私，见 `crate::transcript`）。
+    transcript_log: PathBuf,
 
     state: Mutex<StateSlot>,
     level_listeners: Mutex<Vec<LevelCallback>>,
@@ -504,7 +509,7 @@ impl Inner {
     /// 只会以为程序死了。
     fn reject(&self, kind: &str, reason: &str, message: &str) -> CommandResult {
         get_logger("core").info(format!("命令被拒({reason}): {message}"));
-        self.notify("error", kind, message, &[("reason", reason)]);
+        self.notify("error", kind, message, &[(FIELD_REASON, reason)]);
         CommandResult::rejected(reason, message)
     }
 
@@ -512,7 +517,7 @@ impl Inner {
     fn on_vad_fallback(&self, reason: &str, message: &str) {
         let first = self.notified_vad_reasons.lock().insert(reason.to_string());
         if first {
-            self.notify("warning", kinds::VAD_FALLBACK, message, &[("reason", reason)]);
+            self.notify("warning", kinds::VAD_FALLBACK, message, &[(FIELD_REASON, reason)]);
         } else {
             get_logger("core").warning(message);
         }
@@ -971,13 +976,23 @@ impl Inner {
         log.info(format!("停止录音,时长 {duration:.1}s"));
 
         // 录音留存：调试基建，存盘失败绝不影响主流程。
-        if self.config.lock().save_recordings {
-            if let Some(saver) = &self.recording_saver {
-                if catch_unwind(AssertUnwindSafe(|| saver(&result.samples, rate))).is_err() {
-                    log.debug("录音留存失败");
-                }
+        //
+        // 落盘路径要带进识别线程：识别结果留档靠它把「这一轮的文本」与
+        // 「这一轮的音频」配成一对，复盘时不用靠两边的时间戳去猜。
+        let recording = if self.config.lock().save_recordings {
+            match &self.recording_saver {
+                Some(saver) => match catch_unwind(AssertUnwindSafe(|| saver(&result.samples, rate))) {
+                    Ok(path) => path,
+                    Err(_) => {
+                        log.debug("录音留存失败");
+                        None
+                    }
+                },
+                None => None,
             }
-        }
+        } else {
+            None
+        };
 
         // **不做任何前置判定**（时长 / 音量）：录到多少就送多少，整段交给模型。
         // 识别得到就是结果，识别不到就空 —— 该不该听，由模型说，不由本地阈值说。
@@ -995,7 +1010,7 @@ impl Inner {
         let weak = self.self_weak.clone();
         let spawned = thread::Builder::new().name(THREAD_ASR_RUN.into()).spawn(move || {
             if let Some(inner) = weak.upgrade() {
-                inner.process(audio, rate, session);
+                inner.process(audio, rate, session, recording);
             }
         });
         if let Err(ex) = spawned {
@@ -1272,7 +1287,10 @@ impl Inner {
     // ------------------------------------------------------------ 识别与注入
 
     /// 识别 + 注入（跑在后台线程里）。
-    fn process(&self, audio: Vec<i16>, sample_rate: u32, session: u64) {
+    ///
+    /// `recording` 是这一轮音频的留存路径（没留存就是 `None`），只用来给识别结果
+    /// 留档配对。
+    fn process(&self, audio: Vec<i16>, sample_rate: u32, session: u64, recording: Option<PathBuf>) {
         let log = get_logger("core");
 
         let mut engine = match self.final_engine.lock().take() {
@@ -1333,6 +1351,9 @@ impl Inner {
             self.set_state(ControllerState::Idle);
             self.notify("warning", kinds::ASR_FAILED, "没听清,请再说一遍", &[]);
             self.update_state(|s| AppState { preview_text: String::new(), ..s.clone() });
+            // 没听清也是一轮的结果：留档里要有这一条，复盘时才分得清
+            // 「识别成功」与「压根没识别出字」。
+            self.record_transcript(session, &text, recording.as_deref(), false, transcript::REASON_EMPTY_TEXT);
             return;
         }
 
@@ -1366,6 +1387,10 @@ impl Inner {
             self.publish_inject_failure(&text, &result);
         }
 
+        // 识别完成即留档（注入成功 / 失败都记）：用户要复原的是「自己说过的话」，
+        // 不是「自己说错的话」。
+        self.record_transcript(session, &text, recording.as_deref(), result.ok, &result.reason);
+
         // 最终结果到了，预览文字就没用了（最终结果始终来自整段识别，不是预览）
         self.update_state(|s| AppState { preview_text: String::new(), ..s.clone() });
     }
@@ -1375,7 +1400,7 @@ impl Inner {
     /// 失败也要把原文带出去：只报一句"文本注入失败"，用户既看不到自己说了什么，
     /// 也没法把它捞回来 —— 那段话就等于不存在了。
     fn publish_inject_failure(&self, text: &str, result: &InjectResult) {
-        let fields = [("text", text), ("reason", result.reason.as_str())];
+        let fields = [(FIELD_TEXT, text), (FIELD_REASON, result.reason.as_str())];
 
         if result.reason == INJECT_REASON_MODIFIER_TIMEOUT {
             // 修饰键一直没松开（与剪贴板无关）
@@ -1401,6 +1426,42 @@ impl Inner {
 
         // 剪贴板里没有 → 复制这一步就失败了，得手动重来
         self.notify("error", kinds::INJECT_FAILED, "复制到剪贴板失败,请在胶囊上点「复制」重试", &fields);
+    }
+
+    /// 把这一轮的识别结果留档到 `data/transcripts/`（**高隐私**，见 [`crate::transcript`]）。
+    ///
+    /// 通知日志不记原文（`notify::LOG_PRIVATE_FIELDS`），原文只走这一条路径。
+    /// 写失败只记日志：留档是副产品，不该让这一轮的结果出不去。
+    fn record_transcript(
+        &self,
+        session: u64,
+        text: &str,
+        audio: Option<&Path>,
+        injected: bool,
+        reason: &str,
+    ) {
+        let (backend, model) = {
+            let snapshot = self.state.lock().snapshot.clone();
+            (snapshot.backend, snapshot.model)
+        };
+
+        let record = TranscriptRecord {
+            time: transcript::now_stamp(),
+            session,
+            backend,
+            model,
+            // 只记文件名：项目目录会挪位置，绝对路径存下来就废了。
+            audio: audio
+                .and_then(Path::file_name)
+                .map(|name| name.to_string_lossy().to_string()),
+            text: text.to_string(),
+            injected,
+            reason: reason.to_string(),
+        };
+
+        if let Err(err) = transcript::append(&self.transcript_log, &record) {
+            get_logger("core").debug(format!("识别结果留档失败: {err}"));
+        }
     }
 
     // ------------------------------------------------------------ 退出
@@ -1680,21 +1741,59 @@ mod tests {
         }
     }
 
+    /// 假注入器：按键没送出去（文本留在剪贴板里）。
+    struct FailingInjector;
+
+    impl Injector for FailingInjector {
+        fn paste_text(&self, _text: &str, _hwnd: isize, _restore: bool, _trailing_space: bool) -> InjectResult {
+            InjectResult { ok: false, reason: "keys_not_sent".to_string(), text_in_clipboard: true }
+        }
+        fn foreground_window(&self) -> isize {
+            0
+        }
+        fn restore_foreground(&self, _hwnd: isize) -> bool {
+            true
+        }
+        fn held_modifiers(&self) -> HashSet<String> {
+            HashSet::new()
+        }
+    }
+
+    /// 通知日志 / 识别结果留档都指到临时目录：单测不该往仓库的 `data/` 里写东西。
+    ///
+    /// `name` 让每个用例各写各的文件 —— 测试是并行跑的，共用一个文件会互相截胡。
+    fn test_notify_log(name: &str) -> PathBuf {
+        std::env::temp_dir().join(format!("vm-core-controller-test-{name}-notify.log"))
+    }
+
+    fn test_transcript_log(name: &str) -> PathBuf {
+        std::env::temp_dir().join(format!("vm-core-controller-test-{name}-transcripts.jsonl"))
+    }
+
     /// 装配跑一轮录音所需的最小依赖（不探测麦克风、不做预览、不留存录音）。
-    fn make_controller(config: Arc<Mutex<Config>>) -> (CoreController, RecordingInjector) {
-        let injector = RecordingInjector::default();
-        // 通知日志指到临时目录：单测不该往仓库的 data/ 里写东西。
-        let notifier = NotificationHub::new(Some(std::env::temp_dir().join("vm-core-controller-test.log")));
+    fn make_controller_with(
+        config: Arc<Mutex<Config>>,
+        injector: Arc<dyn Injector>,
+        name: &str,
+    ) -> CoreController {
+        let notifier = NotificationHub::new(Some(test_notify_log(name)));
 
         let deps = ControllerDeps::new(
             config,
             Box::new(|_kind: &str| Arc::new(FakeBackend) as Arc<dyn AsrBackend>),
             Box::new(|_device: Option<i32>| RecorderHandle::Snapshot(Box::new(FakeRecorder))),
-            Arc::new(injector.clone()),
+            injector,
         )
-        .with_notifier(notifier);
+        .with_notifier(notifier)
+        .with_transcript_log(test_transcript_log(name));
 
-        (CoreController::new(deps), injector)
+        CoreController::new(deps)
+    }
+
+    fn make_controller(config: Arc<Mutex<Config>>) -> (CoreController, RecordingInjector) {
+        let injector = RecordingInjector::default();
+        let controller = make_controller_with(config, Arc::new(injector.clone()), "shared");
+        (controller, injector)
     }
 
     /// 轮询到条件成立（识别在后台线程里跑，不能靠 sleep 撞运气）。
@@ -1736,6 +1835,42 @@ mod tests {
         controller.try_stop_recording();
         wait_for("第二轮注入", || injector.calls.lock().len() >= 2);
         assert_eq!(injector.calls.lock()[1], (false, false));
+    }
+
+    /// 隐私分级：识别原文只进高隐私留档，通知日志里一个字都不许有。
+    ///
+    /// 注入失败的通知**对象**必须带原文（胶囊的文案分档、错误态的「复制」都要用），
+    /// 落盘那一刻才拦掉 —— 这里两头一起验。
+    #[test]
+    fn 注入失败时原文进留档不进通知日志() {
+        let _ = std::fs::remove_file(test_notify_log("privacy"));
+        let _ = std::fs::remove_file(test_transcript_log("privacy"));
+
+        let config = Arc::new(Mutex::new(Config::defaults()));
+        let controller = make_controller_with(Arc::clone(&config), Arc::new(FailingInjector), "privacy");
+        controller.start();
+        wait_for("引擎就绪", || controller.state_snapshot().state == AppStates::IDLE);
+
+        controller.try_start_recording();
+        controller.try_stop_recording();
+        wait_for("识别结果留档落盘", || {
+            std::fs::read_to_string(test_transcript_log("privacy"))
+                .map(|body| body.contains("测试文本"))
+                .unwrap_or(false)
+        });
+
+        // 通知日志：系统事件照常记，原文被拦掉。
+        let notify = std::fs::read_to_string(test_notify_log("privacy")).unwrap_or_default();
+        assert!(notify.contains(kinds::INJECT_FAILED), "注入失败要进通知日志: {notify}");
+        assert!(!notify.contains("测试文本"), "识别原文不该进通知日志: {notify}");
+
+        // 留档：原文在这里，并如实记下没送达。
+        let body = std::fs::read_to_string(test_transcript_log("privacy")).unwrap();
+        let record: serde_json::Value = serde_json::from_str(body.lines().last().unwrap()).unwrap();
+        assert_eq!(record["text"], "测试文本");
+        assert_eq!(record["injected"], false);
+        assert_eq!(record["reason"], "keys_not_sent");
+        assert_eq!(record["backend"], config.lock().backend.as_str(), "留档记的是这一轮实际用的后端");
     }
 
     /// 单次录音上限同理：起定时器时现读配置，改完下一轮就到点自动停。

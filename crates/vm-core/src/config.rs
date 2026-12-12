@@ -153,7 +153,10 @@ impl Config {
             hotkey: "ctrl+alt+v".to_string(),
             model: "0.6B".to_string(),
             model_root: String::new(),
-            backend: "local".to_string(),
+            // 默认走**远程**后端（用户拍板）：本地后端要求 `model_root` 指到已下载的
+            // Qwen3-ASR 权重，没配就每次启动都报错指路；把默认设成远程，
+            // 装完就能用，不会总被"没下载模型"提醒。要用本地模型再显式切过去。
+            backend: "minimax".to_string(),
             minimax_model: "asr-1.0".to_string(),
             minimax_base_url: "https://api.minimax.cn".to_string(),
             input_device: None,

@@ -75,7 +75,8 @@ cargo run -p vm-app -- --config D:\path\to\config.json
 | `--replay <wav>` | 用 WAV 文件代替麦克风 |
 
 - 未知参数**照旧忽略、不报错**（对齐 Python 版的 `parse_known_args`）。
-- 配置里的 `ui_mode = "headless"` 也会走控制台路径。
+- 配置里的 `ui_mode = "headless"`（且没给 `--headless`）是**无界面常驻服务**：不建窗口 / 托盘，
+  **照常注册全局热键**（否则没法触发录音），等 Ctrl+C 后按顺序收尾 —— 它不是自检，不会"就绪即退出"。
 
 ## 配置
 
@@ -86,15 +87,20 @@ cargo run -p vm-app -- --config D:\path\to\config.json
 - 未知键 → warning + 忽略；已知键类型对不上 → warning + 用默认值顶上。**不崩**。
 - 词表在 `data/hotwords.txt`（一行一词，`#` 开头是注释），实时热加载，改完立即生效。
 
-### ⚠ 与 master 的两处口径差异
+### ⚠ 与 master 的三处口径差异
 
 | | master（C# 版） | 本分支 |
 |---|---|---|
 | `hotkey` 默认值 | `ctrl+alt+space` | **`ctrl+alt+v`** |
+| `backend` 默认值 | `local` | **`minimax`** |
 | 管道名前缀 | `voice-mikon-csharp-asr-…` | `voice-mikon-rust-asr-…` |
 
 热键不同是因为**两条线会同时跑**（渐进迁移 + 回退开关），同一个热键后注册的那个会失败。
 要同时开，先给其中一个改 `data/config.json` 的 `hotkey`。
+
+后端默认走远程是用户拍板的：本地后端要求 `model_root` 指到已下载的 Qwen3-ASR 权重，
+没配就每次启动都报错指路；默认远程的话装完就能用，不会总被「没下载模型」提醒。
+要用本地模型把 `backend` 改成 `local` 并配好 `model_root` 即可。
 
 ## 本地推理
 

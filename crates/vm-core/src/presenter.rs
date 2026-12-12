@@ -20,9 +20,9 @@ use parking_lot::Mutex;
 use vm_utils::get_logger;
 
 use crate::config::Config;
-use crate::controller::CoreController;
+use crate::controller::{kinds, CoreController};
 use crate::levels::LevelFrame;
-use crate::notify::{Notification, NotificationHub};
+use crate::notify::{Notification, NotificationHub, FIELD_REASON, FIELD_TEXT};
 use crate::protocol::{DisplayModes, DisplayPayload, DisplayProtocol};
 use crate::state::{AppState, AppStates, CommandResult};
 use crate::traits::Clipboard;
@@ -117,6 +117,11 @@ struct State {
     can_copy: bool,
     reason: String,
     preview_text: String,
+    /// 文字条上**此刻**显示的可选文本（结果态 / 带原文的错误态 / 等松键的瞬态覆盖）。
+    ///
+    /// 与推给前端的是同一份（每次推送时一起写），所以「用户选中了什么就复制什么」
+    /// 永远对得上屏幕 —— 装配层不必、也不该自己再缓存一份。
+    bar_text: String,
 
     theme: String,
     show_preview: bool,
@@ -196,7 +201,7 @@ impl VoiceBarPresenter {
     ) -> Self {
         let (theme, show_preview, ui_mode) = {
             let cfg = config.lock();
-            let theme = if cfg.theme.is_empty() { "auto".to_string() } else { cfg.theme.clone() };
+            let theme = theme_of(&cfg);
             let show_preview = cfg.show_preview;
             let raw = if cfg.ui_mode.is_empty() { "orb".to_string() } else { cfg.ui_mode.clone() };
             let normalized = raw.trim().to_lowercase();
@@ -216,6 +221,7 @@ impl VoiceBarPresenter {
                 can_copy: false,
                 reason: String::new(),
                 preview_text: String::new(),
+                bar_text: String::new(),
                 theme,
                 show_preview,
                 ui_mode,
@@ -478,6 +484,51 @@ impl VoiceBarPresenter {
         let result = s.core.try_cancel_recording();
         if !result.ok {
             s.state.lock().pending_cancel = false;
+        }
+    }
+
+    /// 文字条上当前文本的 `[start, start + len)` 段。
+    ///
+    /// 偏移按 UTF-16 单元算 —— 原生窗口的选区就是这么报的（一个汉字 / emoji
+    /// 占的单元数与前端一致），所以这里不做「按字符」那种会错位的换算。
+    ///
+    /// 文字条此刻显示什么由 presenter 说了算（见 `State::bar_text`）：选区复制与
+    /// 屏幕显示同源，装配层不需要自己记一份「最近一次推给文字条的内容」。
+    pub fn bar_selection(&self, start: u32, len: u32) -> Option<String> {
+        let text = self.shared.state.lock().bar_text.clone();
+        if text.is_empty() {
+            return None;
+        }
+
+        let units: Vec<u16> = text.encode_utf16().collect();
+        let begin = (start as usize).min(units.len());
+        let end = (begin + len as usize).min(units.len());
+        if end <= begin {
+            return None;
+        }
+        String::from_utf16(&units[begin..end]).ok()
+    }
+
+    /// 面板改了主题：重新读配置并当场推事件。
+    ///
+    /// 与 [`Self::reload_preview_enabled`] 同一个道理：配置只有一份（`Arc<Mutex<Config>>`），
+    /// 这边不存第二份 —— 面板写完只发信号，值以配置为准。值没变就不推。
+    pub fn reload_theme(&self) {
+        let s = &self.shared;
+        let theme = theme_of(&s.config.lock());
+        let changed = {
+            let mut st = s.state.lock();
+            if st.closed {
+                return;
+            }
+            let changed = st.theme != theme;
+            // 只更新"订阅即投递"要用的那份缓存（它必须与配置一致），不是第二份真相。
+            st.theme = theme.clone();
+            changed
+        };
+
+        if changed {
+            s.emit_theme(&theme);
         }
     }
 
@@ -797,11 +848,11 @@ impl Shared {
         self.emit_notification(note);
 
         match note.kind.as_str() {
-            "recording_rejected" => self.enter_rejected(note),
-            "asr_failed" => self.enter_error(note, String::new()),
-            "inject_failed" => self.enter_error(note, field_text(note, "text")),
-            "modifier_wait" => self.enter_modifier_wait(note),
-            "backend_load_failed" | "backend_switch_failed" => self.enter_backend_failed(note),
+            kinds::RECORDING_REJECTED => self.enter_rejected(note),
+            kinds::ASR_FAILED => self.enter_error(note, String::new()),
+            kinds::INJECT_FAILED => self.enter_error(note, field_text(note, FIELD_TEXT)),
+            kinds::MODIFIER_WAIT => self.enter_modifier_wait(note),
+            kinds::BACKEND_LOAD_FAILED | kinds::BACKEND_SWITCH_FAILED => self.enter_backend_failed(note),
             _ => {}
         }
     }
@@ -827,7 +878,7 @@ impl Shared {
             can_copy: false,
             reason: String::new(),
             warn: true,
-            body: field_text(note, "text"),
+            body: field_text(note, FIELD_TEXT),
         };
         self.emit_display_mode(DisplayModes::PROCESSING, &payload);
     }
@@ -844,7 +895,7 @@ impl Shared {
             st.message = note.message.clone();
             st.can_copy = !text.trim().is_empty();
             st.text = text;
-            st.reason = field_text(note, "reason");
+            st.reason = field_text(note, FIELD_REASON);
             st.can_copy
         };
 
@@ -868,7 +919,7 @@ impl Shared {
 
             st.mode = DisplayModes::REJECTED.to_string();
             st.message = note.message.clone();
-            st.reason = field_text(note, "reason");
+            st.reason = field_text(note, FIELD_REASON);
             st.text.clear();
             st.can_copy = false;
         }
@@ -995,6 +1046,12 @@ impl Shared {
     // ------------------------------------------------------------ 事件分发
 
     fn emit_display_mode(&self, mode: &str, payload: &DisplayPayload) {
+        // 文字条文本与推送同源写入：屏幕上演什么，选区复制就取什么。
+        {
+            let mut st = self.state.lock();
+            st.bar_text = bar_text_of(mode, payload, st.show_preview);
+        }
+
         let targets: Vec<ModeCb> = self.listeners.lock().display_mode.clone();
         for cb in targets {
             guarded("display_mode", || cb(mode, payload));
@@ -1041,6 +1098,46 @@ impl Shared {
         for cb in targets {
             guarded("notification", || cb(note));
         }
+    }
+}
+
+/// 文字条此刻显示的可选文本。
+///
+/// 与覆盖层文字条取的是**同一批字段**（前端只是照着演）：等松键的瞬态覆盖正文在
+/// `body`（`text` 那一格放的是胶囊短词）；结果态与带原文的错误态在 `text`；
+/// 没有原文的错误态与取消态放的是文案 `message`；其余态文字条上没有可选文本。
+/// 预览关着时文字条整块不显示，自然也没有可选文本。
+///
+/// 规则只此一处：屏幕上演什么、选区复制取什么，同出一源。
+fn bar_text_of(mode: &str, payload: &DisplayPayload, show_preview: bool) -> String {
+    if !show_preview {
+        return String::new();
+    }
+    if payload.warn {
+        return payload.body.clone();
+    }
+    match mode {
+        DisplayModes::RESULT => payload.text.clone(),
+        DisplayModes::ERROR => {
+            if payload.can_copy {
+                payload.text.clone()
+            } else {
+                payload.message.clone()
+            }
+        }
+        DisplayModes::CANCELLED => payload.message.clone(),
+        _ => String::new(),
+    }
+}
+
+/// 配置里的主题档位（空 → `auto`）。
+///
+/// 构造与运行期重读共用这一处：主题只有一条推送路径，取值的规则也只该有一份。
+fn theme_of(cfg: &Config) -> String {
+    if cfg.theme.is_empty() {
+        "auto".to_string()
+    } else {
+        cfg.theme.clone()
     }
 }
 
@@ -1221,7 +1318,7 @@ mod tests {
         core.with_state(AppStates::RECORDING);
         core.with_state(AppStates::PROCESSING);
 
-        let note = FakeCore::note("inject_failed", "没贴出去", &[("text", "原文"), ("reason", "keys_not_sent")]);
+        let note = FakeCore::note(kinds::INJECT_FAILED, "没贴出去", &[(FIELD_TEXT, "原文"), (FIELD_REASON, "keys_not_sent")]);
         presenter.shared.on_notification(&note);
 
         let last = log.lock().last().cloned().unwrap();
@@ -1267,7 +1364,7 @@ mod tests {
         core.with_state(AppStates::RECORDING);
         core.with_state(AppStates::PROCESSING);
 
-        let note = FakeCore::note("modifier_wait", "等你松开按键", &[("text", "最终文本")]);
+        let note = FakeCore::note(kinds::MODIFIER_WAIT, "等你松开按键", &[(FIELD_TEXT, "最终文本")]);
         presenter.shared.on_notification(&note);
 
         let last = log.lock().last().cloned().unwrap();
@@ -1342,7 +1439,7 @@ mod tests {
         let (presenter, _log) = make(Arc::clone(&core));
         presenter.install();
 
-        let note = FakeCore::note("recording_rejected", "已经在录音了", &[("reason", "already_recording")]);
+        let note = FakeCore::note(kinds::RECORDING_REJECTED, "已经在录音了", &[(FIELD_REASON, "already_recording")]);
 
         // 被拒：排一张 0.6s 的表；期间有新事实（进录音）→ 这张表到点也作废。
         presenter.shared.on_notification(&note);
@@ -1475,5 +1572,94 @@ mod tests {
 
         panel.set_preview(true);
         assert_eq!(seen.lock().as_slice(), [true, false, true]);
+    }
+
+    #[test]
+    fn 面板改主题_胶囊当场推事件() {
+        use crate::panel::{PanelCore, PanelPresenter};
+
+        let core = FakeCore::new();
+        let config = Arc::new(Mutex::new(Config::defaults()));
+        let presenter = Arc::new(VoiceBarPresenter::with_core(
+            Arc::clone(&core) as Arc<dyn PresenterCore>,
+            Arc::clone(&config),
+            NotificationHub::new(None),
+        ));
+        presenter.install();
+
+        let saves = Arc::new(Mutex::new(0usize));
+        let panel = PanelPresenter::new(
+            Arc::clone(&core) as Arc<dyn PanelCore>,
+            Some(Arc::new(FakePanelConfig { inner: Arc::clone(&config), saves: Arc::clone(&saves) })),
+            NotificationHub::new(None),
+        );
+        panel.install();
+
+        // 装配层（vm-app 的 install_windows）就是这么接的：面板只发信号，值以配置为准。
+        let for_reload = Arc::clone(&presenter);
+        panel.on_theme(move |_theme| for_reload.reload_theme());
+
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&seen);
+        presenter.on_theme(move |t| sink.lock().push(t.to_string()));
+        assert_eq!(seen.lock().as_slice(), ["auto"], "订阅即投递当前值");
+
+        panel.set_theme("dark");
+        assert_eq!(seen.lock().as_slice(), ["auto", "dark"], "面板一改，胶囊当场收到");
+        assert_eq!(config.lock().theme, "dark", "面板写的值胶囊这边现读得到");
+
+        panel.set_theme("dark");
+        assert_eq!(seen.lock().as_slice(), ["auto", "dark"], "同值不重复推");
+
+        panel.set_theme("light");
+        assert_eq!(seen.lock().as_slice(), ["auto", "dark", "light"]);
+
+        // 运行期改过之后才订阅的人，拿到的必须是当前值而不是构造时的旧值。
+        let late = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&late);
+        presenter.on_theme(move |t| sink.lock().push(t.to_string()));
+        assert_eq!(late.lock().as_slice(), ["light"]);
+    }
+
+    #[test]
+    fn 文字条选区取的是当前显示的文本() {
+        let core = FakeCore::new();
+        let (presenter, _log) = make(Arc::clone(&core));
+        presenter.install();
+
+        assert!(presenter.bar_selection(0, 2).is_none(), "文字条空着时没有可选文本");
+
+        core.with_state(AppStates::RECORDING);
+        core.with_state(AppStates::PROCESSING);
+        *core.last_text.lock() = "你好世界".to_string();
+        core.with_state(AppStates::IDLE);
+
+        assert_eq!(presenter.bar_selection(0, 2).as_deref(), Some("你好"));
+        assert_eq!(presenter.bar_selection(2, 2).as_deref(), Some("世界"));
+        assert_eq!(presenter.bar_selection(3, 99).as_deref(), Some("界"), "越界截到末尾");
+        assert!(presenter.bar_selection(4, 2).is_none(), "选区落在文本之外");
+
+        // 瞬态覆盖（等松键）期间文字条上显示的是 body —— 选区复制跟着屏幕走。
+        core.with_state(AppStates::RECORDING);
+        core.with_state(AppStates::PROCESSING);
+        let note = FakeCore::note(kinds::MODIFIER_WAIT, "等你松开按键", &[(FIELD_TEXT, "最终文本")]);
+        presenter.shared.on_notification(&note);
+        assert_eq!(presenter.bar_selection(0, 4).as_deref(), Some("最终文本"));
+
+        // 新一轮开始、文字条清空之后，选区复制不该再拿到上一轮的话。
+        core.with_state(AppStates::RECORDING);
+        assert!(presenter.bar_selection(0, 2).is_none());
+
+        // 预览关着 → 文字条整块不显示，也就没有可选文本。
+        core.with_state(AppStates::PROCESSING);
+        *core.last_text.lock() = "关掉预览也拿得到吗".to_string();
+        core.with_state(AppStates::IDLE);
+        assert_eq!(presenter.bar_selection(0, 2).as_deref(), Some("关掉"));
+        presenter.config().lock().show_preview = false;
+        presenter.reload_preview_enabled();
+        core.with_state(AppStates::RECORDING);
+        core.with_state(AppStates::PROCESSING);
+        core.with_state(AppStates::IDLE);
+        assert!(presenter.bar_selection(0, 2).is_none(), "预览关着时文字条不显示,没有可选文本");
     }
 }

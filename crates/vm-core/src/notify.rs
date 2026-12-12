@@ -16,6 +16,30 @@ use vm_utils::{get_logger, Paths};
 /// 合法级别。
 pub const LEVELS: [&str; 3] = ["error", "warning", "info"];
 
+/// 通知字段名：识别原文。
+///
+/// 字段名与 kind 同属通知契约（UI 按字段取值），所以和 kind 一样只在这里定义一次。
+/// 它的值是**高隐私**的：通知对象里带着（注入失败的文案分档、错误态的「复制」
+/// 都要用），但落盘时由 [`LOG_PRIVATE_FIELDS`] 拦掉 —— 原文只进
+/// `data/transcripts/` 那条复盘路径（见 `crate::transcript`）。
+pub const FIELD_TEXT: &str = "text";
+/// 通知字段名：失败原因码 / 说明。
+pub const FIELD_REASON: &str = "reason";
+
+/// 写日志时**不落值**的字段名。
+///
+/// 通知日志（`data/notify.log`）是给排查系统事件用的：切后端失败、热键没注册上、
+/// 麦克风探测失败…… 这些不含用户说的话。识别原文不一样 —— 那是用户说出口的内容，
+/// 落进日志就等于把用户的话留在磁盘上，而且是混在一堆系统事件里，
+/// 用户既不知道它在哪、也没法单独删掉。
+///
+/// 键**保留**、值换成占位符：读日志的人能看出"这条通知原本带了原文，是有意不记的"，
+/// 而不是"字段丢了"（后者会被当成 bug 去查）。
+pub const LOG_PRIVATE_FIELDS: [&str; 1] = [FIELD_TEXT];
+
+/// [`LOG_PRIVATE_FIELDS`] 里的值在日志中显示成的占位符。
+pub const LOG_PRIVATE_PLACEHOLDER: &str = "<不记录原文>";
+
 /// 一条通知。
 #[derive(Clone, Debug)]
 pub struct Notification {
@@ -111,7 +135,14 @@ impl NotificationHub {
             let flat: serde_json::Map<String, serde_json::Value> = note
                 .fields
                 .iter()
-                .map(|(k, v)| (k.clone(), serde_json::Value::from(v.as_str())))
+                .map(|(k, v)| {
+                    let value = if LOG_PRIVATE_FIELDS.contains(&k.as_str()) {
+                        LOG_PRIVATE_PLACEHOLDER
+                    } else {
+                        v.as_str()
+                    };
+                    (k.clone(), serde_json::Value::from(value))
+                })
                 .collect();
             line.push_str(" | ");
             line.push_str(&serde_json::Value::Object(flat).to_string());
@@ -135,6 +166,47 @@ impl NotificationHub {
             "warning" => log.warning(text),
             _ => log.info(text),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::controller::kinds;
+
+    #[test]
+    fn 通知日志不落识别原文但内存里仍带着() {
+        let path = std::env::temp_dir().join("vm-core-notify-test.log");
+        let _ = std::fs::remove_file(&path);
+
+        let hub = NotificationHub::new(Some(path.clone()));
+        let seen: Arc<Mutex<Vec<Notification>>> = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&seen);
+        hub.subscribe(move |note| sink.lock().push(note.clone()));
+
+        hub.publish(
+            "warning",
+            kinds::INJECT_FAILED,
+            "文字已复制到剪贴板,但没能自动粘贴出去,按 Ctrl+V 即可",
+            HashMap::from([
+                (FIELD_TEXT.to_string(), "这句是用户说的话".to_string()),
+                (FIELD_REASON.to_string(), "keys_not_sent".to_string()),
+            ]),
+        );
+
+        // 落盘：没有原文，但看得出"这条通知原本带了原文"。
+        let body = std::fs::read_to_string(&path).unwrap();
+        assert!(!body.contains("这句是用户说的话"), "识别原文不该进通知日志: {body}");
+        assert!(body.contains(LOG_PRIVATE_PLACEHOLDER));
+        assert!(body.contains("keys_not_sent"), "非隐私字段照常记");
+        assert!(body.contains(kinds::INJECT_FAILED));
+
+        // 内存：订阅者拿到的通知对象仍带原文（注入失败的文案分档、错误态「复制」要用）。
+        let notes = seen.lock();
+        assert_eq!(notes.len(), 1);
+        assert_eq!(notes[0].fields.get(FIELD_TEXT).map(String::as_str), Some("这句是用户说的话"));
+
+        let _ = std::fs::remove_file(&path);
     }
 }
 

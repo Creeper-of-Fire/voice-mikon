@@ -18,7 +18,7 @@ use parking_lot::Mutex;
 use vm_utils::get_logger;
 
 use crate::config::Config;
-use crate::controller::CoreController;
+use crate::controller::{kinds, CoreController};
 use crate::notify::{Notification, NotificationHub};
 use crate::state::{AppState, AppStates, HealthStatuses};
 
@@ -215,12 +215,12 @@ const BACKEND_NETWORK: &str = "minimax";
 /// 都需要用户看见 —— "点了没反应"在用户眼里就是"程序坏了"。
 /// 别的通知（录音失败、注入失败…）归胶囊的 presenter，面板不重复显示。
 pub const NOTICE_KINDS: [&str; 6] = [
-    "model_switching",
-    "model_switched",
-    "model_switch_failed",
-    "backend_switching",
-    "backend_switched",
-    "backend_switch_failed",
+    kinds::MODEL_SWITCHING,
+    kinds::MODEL_SWITCHED,
+    kinds::MODEL_SWITCH_FAILED,
+    kinds::BACKEND_SWITCHING,
+    kinds::BACKEND_SWITCHED,
+    kinds::BACKEND_SWITCH_FAILED,
 ];
 
 struct PanelState {
@@ -828,7 +828,7 @@ mod tests {
 
         let note = Notification {
             level: "error".to_string(),
-            kind: "backend_switch_failed".to_string(),
+            kind: kinds::BACKEND_SWITCH_FAILED.to_string(),
             message: "切换失败".to_string(),
             fields: HashMap::new(),
             timestamp: std::time::SystemTime::now(),
@@ -840,7 +840,7 @@ mod tests {
         assert_eq!(snapshot.notice_level, "error");
 
         // 别的 kind 不进面板（归胶囊）。
-        let other = Notification { kind: "asr_failed".to_string(), ..note };
+        let other = Notification { kind: kinds::ASR_FAILED.to_string(), ..note };
         presenter.shared.on_notification(&other);
         assert_eq!(presenter.snapshot().notice, "切换失败");
 

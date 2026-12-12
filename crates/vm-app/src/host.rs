@@ -28,7 +28,7 @@ use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
-use parking_lot::Mutex;
+use parking_lot::{Condvar, Mutex};
 
 use vm_audio::{CpalMicProbe, FileReplayRecorder, Recorder, RecordingStore};
 use vm_core::controller::{
@@ -44,6 +44,7 @@ use vm_core::{
     hotkey_binding, AppState, Config, CoreController, DisplayPayload, Notification,
     NotificationHub, VoiceBarPresenter,
 };
+use vm_core::notify::FIELD_REASON;
 use vm_engines::local::LocalBackend;
 use vm_engines::minimax::MinimaxBackend;
 use vm_engines::streaming::make_preview_engine;
@@ -84,6 +85,12 @@ pub struct QuitSignal {
     requested: AtomicBool,
     /// 主线程 id —— 退出请求来自别的线程时，用它把 `WM_QUIT` 投回主线程的消息队列。
     main_thread_id: u32,
+    /// 阻塞等待用的锁 + 条件变量。
+    ///
+    /// 只给**无界面常驻档**用：那一档主线程没有消息循环，`WM_QUIT` 投进去也没人取，
+    /// 只能靠条件变量醒（C# 那边是 `ManualResetEventSlim.Wait()`，同款语义）。
+    wait_lock: Mutex<()>,
+    wait_cv: Condvar,
 }
 
 impl QuitSignal {
@@ -93,6 +100,8 @@ impl QuitSignal {
             requested: AtomicBool::new(false),
             // SAFETY: 纯线程查询，无参数、无副作用。
             main_thread_id: unsafe { GetCurrentThreadId() },
+            wait_lock: Mutex::new(()),
+            wait_cv: Condvar::new(),
         }
     }
 
@@ -100,6 +109,13 @@ impl QuitSignal {
     pub fn request(&self) {
         if self.requested.swap(true, Ordering::SeqCst) {
             return;
+        }
+
+        // 唤醒阻塞在 `wait()` 上的主线程（无界面常驻档没有消息循环）。
+        // ⚠ 必须**持锁再 notify**：等待方是"持锁检查 → wait 原子放锁"，这样唤醒不会丢。
+        {
+            let _guard = self.wait_lock.lock();
+            self.wait_cv.notify_all();
         }
 
         // GUI 形态下主线程阻塞在 GetMessageW，不唤醒它就永远退不出去。
@@ -117,6 +133,16 @@ impl QuitSignal {
     /// 是否已经请求过退出。
     pub fn is_requested(&self) -> bool {
         self.requested.load(Ordering::SeqCst)
+    }
+
+    /// 阻塞等退出请求（无界面常驻档的主线程用）。
+    ///
+    /// 自检档不用它 —— 那一档要边等引擎就绪边看退出标志（轮询），不能死等。
+    pub fn wait(&self) {
+        let mut guard = self.wait_lock.lock();
+        while !self.is_requested() {
+            self.wait_cv.wait(&mut guard);
+        }
     }
 }
 
@@ -196,14 +222,54 @@ impl UiBridge {
     }
 }
 
+// ---------------------------------------------------------------- 运行形态
+
+/// 运行形态 —— 决定"装配哪些东西"与"什么时候退出"。
+///
+/// ⚠ 三档的差别不只是窗口：**常驻档必须注册全局热键**，否则用户根本没有办法触发录音，
+/// 这一档就成了"没窗口就残缺"。自检档反过来**绝不能**注册热键 —— 它装配完就退出，
+/// 占着全局资源会污染用户环境，还会让"退出后马上重启"注册失败。
+///
+/// 两条"无界面"来路（命令行 `--headless` / 配置 `ui_mode = "headless"`）在 C# 里是
+/// 分开的（`RunHeadless` 自检 vs `RunConsoleService` 常驻），这里同样不能合成一个标志。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RunMode {
+    /// 默认：覆盖层 + 面板 + 托盘 + 热键，主线程跑消息循环，等 `WM_QUIT`。
+    Gui,
+    /// 命令行 `--headless`：**自检**。装配整条链，等引擎就绪后干净退出（退出码 0 / 2）。
+    /// 不建窗、不建托盘、**不注册热键**。
+    SelfCheck,
+    /// 配置 `ui_mode = "headless"`：**无界面常驻服务**。装配整条链，不建窗也不建托盘，
+    /// 但**注册全局热键**，等 Ctrl+C / 退出信号后按顺序收尾。
+    Service,
+}
+
+impl RunMode {
+    /// 装覆盖层 / 面板窗口吗。
+    pub fn has_windows(self) -> bool {
+        matches!(self, RunMode::Gui)
+    }
+
+    /// 建托盘图标吗 —— 托盘是**界面**（要用户去点），无界面常驻档不建：
+    /// 留一枚点不动的图标在任务栏上，那不叫"无界面"。
+    pub fn has_tray(self) -> bool {
+        matches!(self, RunMode::Gui)
+    }
+
+    /// 注册全局热键吗 —— 两档常驻都要（没有它用户没法触发录音），自检档不要。
+    pub fn has_hotkey(self) -> bool {
+        matches!(self, RunMode::Gui | RunMode::Service)
+    }
+}
+
 // ---------------------------------------------------------------- 主机
 
 /// 装配好的整条链。
 pub struct AppHost {
     #[allow(dead_code)]
     options: AppOptions,
-    /// 无头自检（`--headless` 或配置 `ui_mode = "headless"`）。
-    headless: bool,
+    /// 运行形态（决定建不建窗口 / 托盘 / 热键）。
+    mode: RunMode,
     /// 全程序**唯一**的一份配置：控制器 / presenter / 面板拿的是同一个句柄。
     /// 面板改了设置，控制器下一轮录音现读到的就是新值。
     config: Arc<Mutex<Config>>,
@@ -220,9 +286,9 @@ pub struct AppHost {
     overlay_runtime: Option<tokio::runtime::Runtime>,
     /// 当前的面板窗口（按需创建、关闭即销毁；同一时刻只该有一个）。
     panel: Arc<Mutex<Option<PanelHost>>>,
-    /// 全局热键窗口（无头自检不注册）。
+    /// 全局热键窗口（自检档不注册 —— 常驻两档都要）。
     hotkey: Option<Arc<HotKeyWindow>>,
-    /// 托盘图标（无头自检不建）。
+    /// 托盘图标（自检档与无界面常驻档都不建）。
     ///
     /// 包在 `Arc` 里：状态订阅的回调要 `'static` 长驻，托盘本身又要留给 host 收尾 ——
     /// 共享同一个对象最省事（`TrayIcon` 自身就是 `Send + Sync`，不需要裸指针转发）。
@@ -243,7 +309,7 @@ impl AppHost {
     pub fn new(
         options: AppOptions,
         config: Config,
-        headless: bool,
+        mode: RunMode,
         clipboard: Arc<ClipboardService>,
     ) -> Result<Self, String> {
         let log = get_logger("main");
@@ -312,8 +378,12 @@ impl AppHost {
 
             // 录音留存（调试用）：存盘失败绝不影响主流程。
             let saver: RecordingSaver = Box::new(|audio: &[i16], rate: u32| {
-                if let Err(err) = RecordingStore::save_recording(audio, rate) {
-                    get_logger("main").debug(format!("录音留存失败: {err}"));
+                match RecordingStore::save_recording(audio, rate) {
+                    Ok(path) => path,
+                    Err(err) => {
+                        get_logger("main").debug(format!("录音留存失败: {err}"));
+                        None
+                    }
                 }
             });
             deps = deps.with_recording_saver(saver);
@@ -357,7 +427,7 @@ impl AppHost {
 
         Ok(Self {
             options,
-            headless,
+            mode,
             config,
             notifier,
             clipboard,
@@ -400,9 +470,9 @@ impl AppHost {
     ///   WebView2 用户数据目录由 vm-panel 自己指到 `Paths::webview_dir()`（portable），
     ///   `options.disable_gpu` 经 `PanelOptions` 传到 WebView2 环境上。
     ///
-    /// 无头自检不建任何窗口。
+    /// 自检档与无界面常驻档都不建任何窗口（后者只有热键 + 控制台留痕）。
     pub fn install_windows(&mut self) {
-        if self.headless {
+        if !self.mode.has_windows() {
             return;
         }
         let log = get_logger("main");
@@ -442,8 +512,10 @@ impl AppHost {
         // 面板改了预览开关 → 胶囊当场重读配置并推事件（只写配置的话文字条不会当场变）。
         let for_preview = Arc::clone(&self.presenter);
         self.panel_presenter.on_preview_changed(move || for_preview.reload_preview_enabled());
-        // 面板改了主题 → 覆盖层三个窗口一起换（VoiceBarPresenter 只在启动时读一次主题）。
-        self.panel_presenter.on_theme(binding::set_theme);
+        // 面板改了主题 → 胶囊 presenter 现读配置并推事件（值以配置为准）。
+        // 覆盖层只订阅 presenter 这一条主题路径，装配层不再直推窗口。
+        let for_theme = Arc::clone(&self.presenter);
+        self.panel_presenter.on_theme(move |_theme| for_theme.reload_theme());
 
         // 托盘「设置」与球菜单「设置」走同一个入口。
         let open_panel: Arc<dyn Fn() + Send + Sync> = {
@@ -481,28 +553,13 @@ impl AppHost {
             });
 
         // 文字条选中：把选中段写进剪贴板（原生窗口没有浏览器那套"选中即可复制"）。
-        // 记下最近一次推给文字条的内容 —— 结果态 / 带原文的错误态在 text 里，
-        // "等松键"的瞬态覆盖放在 body 里。
-        let text_slot = Arc::new(Mutex::new(Vec::<u16>::new()));
-        {
-            let slot = Arc::clone(&text_slot);
-            self.presenter.on_display_mode(move |_mode, payload| {
-                let source = if payload.text.is_empty() { &payload.body } else { &payload.text };
-                if !source.is_empty() {
-                    *slot.lock() = source.encode_utf16().collect();
-                }
-            });
-        }
+        // 选中的是哪一段由 presenter 说了算（它知道文字条上此刻显示什么）——
+        // 装配层不自己缓存一份文本，那份缓存必然与屏幕脱节。
+        let for_selection = Arc::clone(&self.presenter);
         let clipboard = Arc::clone(&self.clipboard);
         let text_selected: Arc<dyn Fn(u32, u32) + Send + Sync> =
             Arc::new(move |start: u32, len: u32| {
-                let units = text_slot.lock().clone();
-                let begin = (start as usize).min(units.len());
-                let end = (begin + len as usize).min(units.len());
-                if end <= begin {
-                    return;
-                }
-                let Ok(text) = String::from_utf16(&units[begin..end]) else {
+                let Some(text) = for_selection.bar_selection(start, len) else {
                     return;
                 };
                 if !clipboard.write_text(&text).ok {
@@ -550,11 +607,15 @@ impl AppHost {
     pub fn start(&mut self) {
         let log = get_logger("main");
 
-        if !self.headless {
-            // ---- 托盘（界面形态的一部分，必须在热键之前就位）----
+        // ---- 托盘（界面形态的一部分，必须在热键之前就位）----
+        // 无界面常驻档也不建：托盘是界面，留个点不动的图标不叫"无界面"。
+        if self.mode.has_tray() {
             self.start_tray();
+        }
 
-            // ---- 8) 热键（独立线程）----
+        // ---- 8) 热键（独立线程）----
+        // ⚠ 常驻两档都要注册；自检档不注册（理由见 `RunMode`）。
+        if self.mode.has_hotkey() {
             self.start_hotkey();
         }
 
@@ -612,7 +673,7 @@ impl AppHost {
 
         if let Err(err) = tray.start() {
             get_logger("main").error(format!("托盘启动失败(菜单功能将不可用): {err}"));
-            self.notifier.notify("error", "tray_failed", "托盘图标创建失败");
+            self.notifier.notify("error", kinds::TRAY_FAILED, "托盘图标创建失败");
             return;
         }
 
@@ -652,7 +713,7 @@ impl AppHost {
             if let Err(payload) = result {
                 let reason = panic_text(payload);
                 let mut fields = HashMap::new();
-                fields.insert("reason".to_string(), reason);
+                fields.insert(FIELD_REASON.to_string(), reason);
                 notifier.publish(
                     "error",
                     kinds::HOTKEY_CALLBACK_FAILED,
@@ -734,6 +795,11 @@ impl AppHost {
     pub fn request_quit(&self) {
         get_logger("main").info("收到退出请求");
         self.quit.request();
+    }
+
+    /// 阻塞等退出请求（无界面常驻服务档的主线程用 —— 那一档没有消息循环）。
+    pub fn wait_for_quit(&self) {
+        self.quit.wait();
     }
 
     /// 收尾全部做完之后拉新实例（只在托盘「重启」置位时）。
@@ -998,7 +1064,7 @@ fn screen_pen_launcher(notifier: NotificationHub) -> impl Fn() + Send + Sync + '
         });
 
         let Some(exe) = expected else {
-            notifier.notify("error", "screen_pen_launch_failed", "拿不到程序目录,找不到屏幕画板工具");
+            notifier.notify("error", kinds::SCREEN_PEN_LAUNCH_FAILED, "拿不到程序目录,找不到屏幕画板工具");
             return;
         };
 
@@ -1006,7 +1072,7 @@ fn screen_pen_launcher(notifier: NotificationHub) -> impl Fn() + Send + Sync + '
             log.error(format!("屏幕画板工具不见了: {}", exe.display()));
             notifier.notify(
                 "error",
-                "screen_pen_missing",
+                kinds::SCREEN_PEN_MISSING,
                 format!("屏幕画板工具缺失：{}", exe.display()),
             );
             return;
@@ -1023,7 +1089,7 @@ fn screen_pen_launcher(notifier: NotificationHub) -> impl Fn() + Send + Sync + '
                 log.error(format!("拉起屏幕画板工具失败: {ex}"));
                 notifier.notify(
                     "error",
-                    "screen_pen_launch_failed",
+                    kinds::SCREEN_PEN_LAUNCH_FAILED,
                     format!("拉起屏幕画板工具失败：{ex}"),
                 );
             }
@@ -1046,7 +1112,7 @@ fn qr_scanner_launcher(notifier: NotificationHub) -> impl Fn() + Send + Sync + '
         });
 
         let Some(exe) = expected else {
-            notifier.notify("error", "qr_scanner_launch_failed", "拿不到程序目录,找不到二维码扫描工具");
+            notifier.notify("error", kinds::QR_SCANNER_LAUNCH_FAILED, "拿不到程序目录,找不到二维码扫描工具");
             return;
         };
 
@@ -1054,7 +1120,7 @@ fn qr_scanner_launcher(notifier: NotificationHub) -> impl Fn() + Send + Sync + '
             log.error(format!("二维码扫描工具不见了: {}", exe.display()));
             notifier.notify(
                 "error",
-                "qr_scanner_missing",
+                kinds::QR_SCANNER_MISSING,
                 format!("二维码扫描工具缺失：{}", exe.display()),
             );
             return;
@@ -1071,7 +1137,7 @@ fn qr_scanner_launcher(notifier: NotificationHub) -> impl Fn() + Send + Sync + '
                 log.error(format!("拉起二维码扫描工具失败: {ex}"));
                 notifier.notify(
                     "error",
-                    "qr_scanner_launch_failed",
+                    kinds::QR_SCANNER_LAUNCH_FAILED,
                     format!("拉起二维码扫描工具失败：{ex}"),
                 );
             }

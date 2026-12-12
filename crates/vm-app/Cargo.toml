@@ -20,3 +20,7 @@ vm-overlay.workspace = true
 vm-panel.workspace = true
 tokio.workspace = true
 parking_lot.workspace = true
+
+[build-dependencies]
+# 把 resources/app.ico 嵌进 exe（见 build.rs）。
+winresource = "0.1"

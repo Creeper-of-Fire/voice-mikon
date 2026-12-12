@@ -41,6 +41,8 @@ pub struct UiPointer<A> {
     last: Option<(i32, i32)>,
     press: Option<Press>,
     dragging: bool,
+    /// 这次按下收到过捕获丢失，但按下还没被裁决（见 [`Self::event`] 的 `CaptureLost`）。
+    capture_lost: bool,
     action: PhantomData<fn() -> A>,
 }
 
@@ -51,6 +53,7 @@ impl<A> Default for UiPointer<A> {
             last: None,
             press: None,
             dragging: false,
+            capture_lost: false,
             action: PhantomData,
         }
     }
@@ -77,6 +80,22 @@ impl<A> UiPointer<A> {
         }
         self.press = None;
         self.dragging = false;
+        self.capture_lost = false;
+    }
+    /// 作废一次已经收不了尾的按下：文字 / 滑块补一条抬起，按钮补一条松开，拖拽会话补 `EndDrag`。
+    ///
+    /// 捕获真被别人抢走时收不到 `LeftUp`，按下只能这样作废 —— 留着一个悬着的按下，
+    /// 下一次按下就会沿用旧按下点算位移，窗口会跟着跳一下。
+    fn abandon_press(&mut self, steps: &mut Vec<PointerStep<A, UiInput>>, hit: &HitMap) {
+        if let Some(id) = self.pressed_point() {
+            let point = client_to_dip(self.last.unwrap_or_default(), hit.dpi());
+            steps.push(PointerStep::Model(UiInput::PointRelease { id, point }));
+        }
+        let was_dragging = self.dragging;
+        self.cancel_press(steps);
+        if was_dragging {
+            steps.push(PointerStep::Op(WindowOp::EndDrag));
+        }
     }
 }
 
@@ -89,6 +108,11 @@ impl<A: Send + 'static> PointerModel for UiPointer<A> {
         match event {
             PointerEvent::Move { client, screen } => {
                 self.last = Some(client);
+                if self.capture_lost {
+                    // 捕获丢失之后还收得到移动，说明这次按下已经收不了尾（真被别的窗口抢走了）——
+                    // 此刻才作废，之前那次捕获丢失不取消按下（见 `CaptureLost`）。
+                    self.abandon_press(&mut steps, hit);
+                }
                 if let Some(id) = self.pressed_point() {
                     let point = client_to_dip(client, hit.dpi());
                     steps.push(PointerStep::Model(UiInput::PointDrag { id, point }));
@@ -131,6 +155,17 @@ impl<A: Send + 'static> PointerModel for UiPointer<A> {
                 }
             }
             PointerEvent::LeftDown { client, screen } => {
+                if self.press.is_some() {
+                    if self.capture_lost {
+                        // 上一次按下丢过捕获却没等到抬起：先把它作废，再按这一下开新会话。
+                        self.abandon_press(&mut steps, hit);
+                    } else {
+                        // 同一次按下的重复投递：窗口从未激活时，第一下会激活窗口并让系统把这次
+                        // 按下重新投一遍（实测两次 `WM_LBUTTONDOWN` 相隔约 2ms）。按下点与命中
+                        // 区域沿用第一次，模型也只收到一次按下。
+                        return steps;
+                    }
+                }
                 self.press = Some(Press {
                     screen,
                     region: hit.at(client),
@@ -178,16 +213,16 @@ impl<A: Send + 'static> PointerModel for UiPointer<A> {
                     steps.push(PointerStep::Model(UiInput::Hover(None)));
                 }
             }
-            // 系统拖拽接管指针后不会再收到抬起；被其他窗口抢走捕获时同样放弃这次按下。
             PointerEvent::CaptureLost => {
-                if let Some(id) = self.pressed_point() {
-                    let point = client_to_dip(self.last.unwrap_or_default(), hit.dpi());
-                    steps.push(PointerStep::Model(UiInput::PointRelease { id, point }));
-                }
-                let was_dragging = self.dragging;
-                self.cancel_press(&mut steps);
-                if was_dragging {
-                    steps.push(PointerStep::Op(WindowOp::EndDrag));
+                if self.dragging {
+                    // 系统拖拽接管了指针：收不到抬起，照旧收掉这次拖拽会话。
+                    self.abandon_press(&mut steps, hit);
+                } else if self.press.is_some() {
+                    // 还没拖起来就收到捕获丢失：这次按下未必真的结束了 —— 窗口从未激活时系统
+                    // 会重发按下并夹一条捕获丢失，捕获始终在本窗口、抬起照常会到（实测）。
+                    // 所以这里只记账，由下一个事件裁决：抬起照常算点击；移动 / 新的按下则说明
+                    // 这次按下真的收不了尾，再作废（见 `Move` 与 `LeftDown`）。
+                    self.capture_lost = true;
                 }
             }
         }
@@ -422,9 +457,14 @@ mod tests {
         down(&mut pointer, 180, 18);
         let steps = moved(&mut pointer, 100, 18);
         assert!(!steps.contains(&PointerStep::Op(WindowOp::BeginDrag)));
+        // 没拖起来就收到捕获丢失：按下还在，抬起照常算点击。
+        assert!(pointer.event(PointerEvent::CaptureLost, &hit()).is_empty());
         assert_eq!(
-            pointer.event(PointerEvent::CaptureLost, &hit()),
-            vec![PointerStep::Model(UiInput::Press(None))]
+            up(&mut pointer, 180, 18),
+            vec![
+                PointerStep::Model(UiInput::Press(None)),
+                PointerStep::Model(UiInput::Click(STOP))
+            ]
         );
     }
 
@@ -482,5 +522,35 @@ mod tests {
         // 抬起收掉会话，且因为拖过了不算点击。
         let up = pointer.event(PointerEvent::LeftUp { client: (26, 18) }, &hit());
         assert_eq!(up, vec![PointerStep::Op(WindowOp::EndDrag)]);
+    }
+
+    /// 窗口从未激活时，第一下点击会激活窗口并让系统把这次按下重新投一遍（实测两次
+    /// `WM_LBUTTONDOWN` 相隔约 2ms），中间还夹一条捕获丢失 —— 这一下必须照常算点击。
+    #[test]
+    fn the_first_click_survives_the_redelivered_press_and_the_capture_lost_in_between() {
+        const PILL: u16 = 10;
+        let mut map = HitMap::new(96);
+        map.push(PILL, Rect::new(0.0, 0.0, 180.0, 38.0), HitKind::DraggableButton);
+        let mut pointer = Pointer::default();
+        let press = |client: (i32, i32)| PointerEvent::LeftDown {
+            client,
+            screen: (1000 + client.0, 500 + client.1),
+        };
+
+        assert_eq!(
+            pointer.event(press((40, 18)), &map),
+            vec![PointerStep::Model(UiInput::Press(Some(PILL)))]
+        );
+        // 系统重发的那一次：同一次按下，不再报一遍。
+        assert!(pointer.event(press((40, 18)), &map).is_empty());
+        // 夹在中间的捕获丢失：按下还没结束，不能吞掉。
+        assert!(pointer.event(PointerEvent::CaptureLost, &map).is_empty());
+        assert_eq!(
+            pointer.event(PointerEvent::LeftUp { client: (40, 18) }, &map),
+            vec![
+                PointerStep::Model(UiInput::Press(None)),
+                PointerStep::Model(UiInput::Click(PILL))
+            ]
+        );
     }
 }

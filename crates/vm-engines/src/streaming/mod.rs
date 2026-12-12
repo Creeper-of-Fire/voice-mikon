@@ -104,6 +104,13 @@ pub fn make_preview_engine(spec: PreviewEngineSpec) -> Box<dyn StreamingEngine> 
     }
 }
 
+// 装配层直接 `Box::new(make_preview_engine)` 交给控制器：签名对不上（少一个参数 /
+// 返回类型变了）这里就编译不过，不用等到真机上才发现"预览引擎造不出来"。
+//
+// 用编译期断言而不是 `#[test]`：类型一致性由编译器保证，写成测试只会多一条零断言、
+// 恒通过的用例。`PreviewEngineFactory` 就是这个签名再套一层 `Box<dyn Fn + Send + Sync>`。
+const _: fn(PreviewEngineSpec) -> Box<dyn StreamingEngine> = make_preview_engine;
+
 /// 推一次预览文字。
 ///
 /// 回调 panic 只回传消息、不往上抛 —— "认出来了但推不出去"是"预览零出字"的
@@ -119,17 +126,4 @@ pub(crate) fn push_partial(partial: Option<&PartialFn>, text: &str) -> Result<()
     catch_unwind(AssertUnwindSafe(|| callback(text))).map_err(panic_message)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use vm_core::controller::PreviewEngineFactory;
-
-    #[test]
-    fn 预览工厂签名与_controller_的工厂类型一致() {
-        // 装配层会直接 `Box::new(make_preview_engine)` 交给控制器 ——
-        // 签名对不上（少一个参数 / 返回类型变了）这里就编译不过，
-        // 不用等到真机上才发现"预览引擎造不出来"。
-        let _factory: PreviewEngineFactory = Box::new(make_preview_engine);
-    }
-}
 

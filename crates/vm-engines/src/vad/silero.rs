@@ -440,8 +440,11 @@ fn load_session(model_path: &Path) -> Result<Arc<Mutex<Session>>, SileroUnavaila
 mod tests {
     use super::*;
 
-    /// 造一颗判定器；本机没有可用的 ONNX Runtime 动态库 / 模型时返回 `None`，
-    /// 用例自己跳过 —— 判定层本来就是可降级的，测试不该比运行时更脆。
+    /// 造一颗判定器；本机没有可用的 ONNX Runtime 动态库 / 模型时返回 `None`。
+    ///
+    /// 只服务显式 `--ignored` 跑的用例：缺 ORT 的机器上直接退出。**默认 `cargo test`
+    /// 不经过它** —— 静默跳过会让用例报告"通过"却零验证，所以需要 ORT 的用例一律标
+    /// `#[ignore]`；本机 ORT 版本不够（ort 2.0.0-rc.15 要 ≥1.31）时它们不算通过。
     fn detector_or_skip(sample_rate: u32) -> Option<SileroVadDetector> {
         match SileroVadDetector::new(sample_rate, None) {
             Ok(detector) => Some(detector),
@@ -467,10 +470,18 @@ mod tests {
         frame
     }
 
+    /// 只锁"滞回带存在、两个阈值都在概率区间内"这个需求，不锁具体数值。
+    ///
+    /// 0.5 / 0.35 是官方推荐值，属实现选择：把被测代码自己的常量抄进断言，实现调阈值时
+    /// 断言只会跟着改，抓不到任何东西。"开门高于关门"才是"概率在门附近抖动时不翻转"的前提。
     #[test]
     fn 滞回_开门与关门阈值不同() {
-        assert_eq!(SPEECH_ON_THRESHOLD, 0.5);
-        assert_eq!(SPEECH_OFF_THRESHOLD, 0.35);
+        assert!(
+            SPEECH_ON_THRESHOLD > SPEECH_OFF_THRESHOLD,
+            "开门阈值 {SPEECH_ON_THRESHOLD} 必须高于关门阈值 {SPEECH_OFF_THRESHOLD}，否则没有滞回带"
+        );
+        assert!((0.0..1.0).contains(&SPEECH_ON_THRESHOLD));
+        assert!((0.0..1.0).contains(&SPEECH_OFF_THRESHOLD));
     }
 
     #[test]
@@ -484,6 +495,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "需要 ONNX Runtime ≥1.31（本机是 1.10.0）"]
     fn 窗口长度不对时明确报错() {
         let Some(mut detector) = detector_or_skip(16000) else { return };
         let err = detector.probability(&[0i16; 100]).unwrap_err();
@@ -491,6 +503,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "需要 ONNX Runtime ≥1.31（本机是 1.10.0）"]
     fn 要求精确帧长() {
         let Some(detector) = detector_or_skip(16000) else { return };
         assert_eq!(detector.frame_samples(), 512);
@@ -498,6 +511,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "需要 ONNX Runtime ≥1.31（本机是 1.10.0）"]
     fn 静音段概率低于_0_5() {
         let Some(mut detector) = detector_or_skip(16000) else { return };
         let prob = detector.probability(&[0i16; 512]).unwrap();
@@ -506,6 +520,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "需要 ONNX Runtime ≥1.31（本机是 1.10.0）"]
     fn 原生率_48k_抽稀后照样能判() {
         let Some(mut detector) = detector_or_skip(48000) else { return };
         // 原生率窗长 1536，抽稀（step = 3）后正好 512 —— 这条覆盖抽稀那条路。
@@ -516,6 +531,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "需要 ONNX Runtime ≥1.31（本机是 1.10.0）"]
     fn 有声段概率明显高于静音段() {
         let Some(mut detector) = detector_or_skip(16000) else { return };
 

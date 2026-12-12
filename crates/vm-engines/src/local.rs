@@ -527,13 +527,18 @@ mod tests {
         !crc
     }
 
+    /// 前缀是跨线约定：与 C# 版的 `voice-mikon-csharp-asr-` 刻意不同，两条线同时跑时
+    /// 同名管道会互相撞上（后连的那个会连到别人的子进程上）。
+    ///
+    /// 后缀的**格式**不锁：管道名由主进程整体生成、经 `--pipe` 交给子进程，子进程只用整串
+    /// 建管道、不解析后缀（`python/asr_server/asr_server.py` 的 `serve()` 只判断有没有带
+    /// `\\.\\pipe\` 路径前缀），所以"8 位十六进制"是实现选择。真正要保证的是两个实例不撞名。
     #[test]
-    fn 管道名带前缀_pid_和八位随机() {
-        let name = LocalBackend::build_pipe_name();
-        assert!(name.starts_with("voice-mikon-rust-asr-"));
-        let suffix = name.rsplit('-').next().unwrap();
-        assert_eq!(suffix.len(), 8);
-        assert!(suffix.chars().all(|c| c.is_ascii_hexdigit()));
+    fn 管道名带前缀且不同实例不冲突() {
+        let first = LocalBackend::build_pipe_name();
+        let second = LocalBackend::build_pipe_name();
+        assert!(first.starts_with("voice-mikon-rust-asr-"));
+        assert_ne!(first, second, "两次生成的管道名相同，多实例会连到别人的子进程上");
     }
 
     #[test]

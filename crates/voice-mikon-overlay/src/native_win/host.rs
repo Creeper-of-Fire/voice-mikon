@@ -57,7 +57,7 @@ use windows::Win32::UI::Input::Ime::{
     ISC_SHOWUICOMPOSITIONWINDOW,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, ReleaseCapture, SetCapture, SetFocus, TrackMouseEvent, TME_LEAVE,
+    GetCapture, GetKeyState, ReleaseCapture, SetCapture, SetFocus, TrackMouseEvent, TME_LEAVE,
     TRACKMOUSEEVENT, VIRTUAL_KEY, VK_BACK, VK_CONTROL, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE,
     VK_HOME, VK_LEFT, VK_MENU, VK_NEXT, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_TAB, VK_UP,
 };
@@ -1361,8 +1361,13 @@ fn pointer_event<W: OverlaySpec>(hwnd: HWND, event: PointerEvent, now: Instant) 
     })
     .unwrap_or_default();
     if matches!(event, PointerEvent::LeftDown { .. }) {
+        // 只在还没捕获时才拿捕获：在已捕获的窗口上再调 SetCapture，系统会同步投递一条
+        // WM_CAPTURECHANGED（lParam 就是本窗口），把一次并没有丢的捕获报成丢失。
+        // 未捕获时照旧捕获 —— 按下期间指针移出窗口也跟手。
         unsafe {
-            SetCapture(hwnd);
+            if GetCapture() != hwnd {
+                SetCapture(hwnd);
+            }
         }
     }
     for step in steps {
@@ -1653,7 +1658,15 @@ unsafe extern "system" fn window_proc<W: OverlaySpec>(
                 key_input::<W>(hwnd, KeyInput::Text(text), now);
             }
         }
-        WM_CAPTURECHANGED => pointer_event::<W>(hwnd, PointerEvent::CaptureLost, now),
+        WM_CAPTURECHANGED => {
+            // lParam 是**获得**捕获的窗口句柄：捕获转给了别的窗口（或没人拿到，lParam 为 0）
+            // 才是丢失。本窗口自己拿到捕获时也会收到这条消息 —— 在已捕获的窗口上再调
+            // SetCapture，系统就同步投递一条 lParam = 本窗口的 WM_CAPTURECHANGED，捕获仍在
+            // 本窗口，此时报丢失会把一次正常按下作废。
+            if lparam.0 as isize != hwnd.0 as isize {
+                pointer_event::<W>(hwnd, PointerEvent::CaptureLost, now);
+            }
+        }
         WM_MOVE => {
             with_state::<W, _>(hwnd, |state| state.surface.invalidate_bounds());
             let (x, y) = client_point(lparam);
@@ -1843,7 +1856,8 @@ pub(crate) fn capture<W: OverlaySpec>(hwnd: HWND) -> Option<super::test_seams::C
 mod tests {
     use super::*;
     use crate::canvas::{Canvas, TextEngine};
-    use crate::geom::{Color, Point};
+    use crate::geom::{Color, Point, Rect};
+    use crate::ui::{HitKind, HitMap, UiInput, UiPointer};
     use windows::Win32::UI::WindowsAndMessaging::{DestroyWindow, SendMessageW};
 
     #[derive(Default)]
@@ -2342,5 +2356,97 @@ mod tests {
         // 闲置释放 WARP 渲染目标后，下次重绘应无缝按需重建。
         redraw::<TestWindow>(second.0, overlay_now(), None);
         assert!(SharedGraphics::has_software_target_on_current_thread());
+    }
+
+    /// 真实指针状态机 + 一个按钮：把宿主转来的 `UiInput` 原样记下来。
+    const BUTTON: u16 = 7;
+    #[derive(Default)]
+    struct ClickModel {
+        inputs: Vec<UiInput>,
+    }
+    impl<T: TextEngine> OverlayModel<T> for ClickModel {
+        type Command = usize;
+        type Action = usize;
+        type Pointer = UiPointer<usize>;
+        fn apply(&mut self, _: usize, _: &Cx<'_, T>) -> Ops<usize> {
+            Vec::new()
+        }
+        fn input(&mut self, input: UiInput, _: &Cx<'_, T>) -> Ops<usize> {
+            self.inputs.push(input);
+            Vec::new()
+        }
+        fn window_event(&mut self, _: WindowEvent, _: &Cx<'_, T>) -> Ops<usize> {
+            Vec::new()
+        }
+        fn set_look(&mut self, _: &Look) -> Ops<usize> {
+            Vec::new()
+        }
+        fn on_frame(&mut self, _: f32, _: &Cx<'_, T>) -> Ops<usize> {
+            Vec::new()
+        }
+        fn wants_frames(&self, _: Instant) -> bool {
+            false
+        }
+        fn prepare_frame(&mut self, cx: &Cx<'_, T>) -> Option<FrameSpec> {
+            Some(FrameSpec {
+                bounds: PxRect::new(0, 0, 200, 40),
+                dpi: cx.dpi,
+                alpha: 1.0,
+            })
+        }
+        fn draw<C: Canvas<Text = T>>(&self, _: &mut C, _: Instant) {}
+        fn hit(&self) -> HitMap {
+            let mut map = HitMap::new(96);
+            map.push(BUTTON, Rect::new(0.0, 0.0, 180.0, 38.0), HitKind::Button);
+            map
+        }
+    }
+    struct ClickWindow;
+    impl OverlaySpec for ClickWindow {
+        const NAME: &'static str = "VoiceMikonOverlayFirstClick";
+        const TITLE: &'static str = "";
+        const PLACEMENT: Placement = Placement::Free;
+        const CLICK_THROUGH: bool = false;
+        const FOCUSABLE: bool = true;
+        type Command = usize;
+        type Action = usize;
+        type Model<T: TextEngine + 'static> = ClickModel;
+        fn model<T: TextEngine + 'static>(_: u32, _: &Look) -> ClickModel {
+            ClickModel::default()
+        }
+        fn dispatch(_: usize) {}
+    }
+
+    /// 窗口从未激活时，第一下点击会激活窗口并让系统把这次按下重发一遍；重发时宿主在已捕获的
+    /// 窗口上再调 SetCapture，系统同步投递一条 lParam = 本窗口的 WM_CAPTURECHANGED（实测日志）。
+    /// 捕获并没有丢，这一下必须照常算点击。
+    #[test]
+    fn native_host_keeps_the_first_click_when_capture_changed_names_the_window_itself() {
+        let _seams = super::super::test_seams::OffscreenGuard::new(96);
+        let window = TestWindowGuard(create_window::<ClickWindow>().unwrap());
+        let at = |x: i32, y: i32| LPARAM(((y << 16) | x) as isize);
+        // SAFETY: 窗口刚建好；SendMessage 同步在当前线程跑窗口过程。
+        unsafe {
+            SendMessageW(window.0, WM_LBUTTONDOWN, Some(WPARAM(0)), Some(at(40, 18)));
+            // 系统重发的那一次按下。
+            SendMessageW(window.0, WM_LBUTTONDOWN, Some(WPARAM(0)), Some(at(40, 18)));
+            // 重发时 SetCapture 在已捕获的窗口上触发的捕获变更：新捕获窗口就是本窗口。
+            SendMessageW(
+                window.0,
+                WM_CAPTURECHANGED,
+                Some(WPARAM(0)),
+                Some(LPARAM(window.0 .0 as isize)),
+            );
+            // 按下期间的轻微移动。
+            SendMessageW(window.0, WM_MOUSEMOVE, Some(WPARAM(0)), Some(at(41, 18)));
+            SendMessageW(window.0, WM_LBUTTONUP, Some(WPARAM(0)), Some(at(41, 18)));
+        }
+        with_state::<ClickWindow, _>(window.0, |state| {
+            assert!(
+                state.model.inputs.contains(&UiInput::Click(BUTTON)),
+                "第一次点击不能被吞：{:?}",
+                state.model.inputs
+            );
+        });
     }
 }

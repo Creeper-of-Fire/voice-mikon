@@ -23,6 +23,9 @@ use std::sync::OnceLock;
 type ActionHandler = Box<dyn Fn(CapsuleAction) + Send + Sync + 'static>;
 static ACTION_HANDLER: OnceLock<ActionHandler> = OnceLock::new();
 
+type DragHandler = Box<dyn Fn(PxRect) + Send + Sync + 'static>;
+static DRAG_HANDLER: OnceLock<DragHandler> = OnceLock::new();
+
 pub struct CapsuleWindow;
 
 impl OverlaySpec for CapsuleWindow {
@@ -55,12 +58,27 @@ impl OverlaySpec for CapsuleWindow {
             }
         });
     }
+
+    fn drag_moved(bounds: PxRect) {
+        if let Some(handler) = DRAG_HANDLER.get() {
+            handler(bounds);
+        }
+    }
 }
 
 /// 应用层注册胶囊动作处理器（开始/停止/取消录音、复制、打开球菜单、拖拽结束）；重复注册返回 false。
 /// 必须在创建窗口之前注册，否则最早一批动作会被丢弃。
 pub fn set_action_handler(handler: impl Fn(CapsuleAction) + Send + Sync + 'static) -> bool {
     ACTION_HANDLER.set(Box::new(handler)).is_ok()
+}
+
+/// 应用层注册拖拽跟随处理器：拖球期间窗口每挪一步，宿主都会在**窗口线程上**同步调用一次，
+/// `bounds` 是窗口此刻的物理矩形。重复注册返回 false。
+///
+/// 同步回调（而不是走动作回传）是跟随不拖泥带水的关键：动作回传要绕应用层的 blocking 池，
+/// 菜单会明显落后于球。
+pub fn set_drag_observer(handler: impl Fn(PxRect) + Send + Sync + 'static) -> bool {
+    DRAG_HANDLER.set(Box::new(handler)).is_ok()
 }
 
 /// 原生胶囊窗口是否已经创建。

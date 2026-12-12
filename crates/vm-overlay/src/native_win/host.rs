@@ -1155,13 +1155,16 @@ fn execute<W: OverlaySpec>(
                 // 记下按下那一刻的窗口原点：之后的位移一律相对它算，
                 // 窗口挪动途中回来的 WM_MOVE 才不会把原点带偏。
                 // SAFETY: 出参指向栈上的 RECT，Win32 只写这一块。
-                let origin = unsafe {
+                let rect = unsafe {
                     let mut rect = RECT::default();
-                    GetWindowRect(hwnd, &mut rect)
-                        .ok()
-                        .map(|()| (rect.left, rect.top))
+                    GetWindowRect(hwnd, &mut rect).ok().map(|()| rect)
                 };
-                with_state::<W, _>(hwnd, |state| state.drag_origin = origin);
+                with_state::<W, _>(hwnd, |state| {
+                    state.drag_origin = rect.map(|rect| (rect.left, rect.top));
+                });
+                if let Some(rect) = rect {
+                    W::drag_moved(px_rect(rect));
+                }
             }
             WindowOp::DragBy { dx, dy } => {
                 let origin = with_state::<W, _>(hwnd, |state| state.drag_origin).flatten();
@@ -1180,6 +1183,13 @@ fn execute<W: OverlaySpec>(
                         );
                     }
                     cached_layout = None; // 同 SetBounds：拖过屏的边界后 dpi 已经变了。
+                    // 报的是挪完之后读回来的矩形：跨屏时系统已在 SetWindowPos 里同步发过
+                    // WM_DPICHANGED 并改过窗口尺寸，此刻的矩形才是真的。
+                    let mut rect = RECT::default();
+                    // SAFETY: 同 BeginDrag。
+                    if unsafe { GetWindowRect(hwnd, &mut rect) }.is_ok() {
+                        W::drag_moved(px_rect(rect));
+                    }
                 }
             }
             WindowOp::EndDrag => {
@@ -1189,13 +1199,13 @@ fn execute<W: OverlaySpec>(
                     let mut rect = RECT::default();
                     // SAFETY: 同 BeginDrag。
                     if unsafe { GetWindowRect(hwnd, &mut rect) }.is_ok() {
+                        let bounds = px_rect(rect);
                         window_event::<W>(
                             hwnd,
-                            WindowEvent::SystemDragEnded {
-                                bounds: px_rect(rect),
-                            },
+                            WindowEvent::SystemDragEnded { bounds },
                             overlay_now(),
                         );
+                        W::drag_moved(bounds);
                     }
                 }
             }
@@ -1896,6 +1906,11 @@ mod tests {
             self.events.len() as u32
         }
     }
+    thread_local! {
+        static DRAG_REPORTS: std::cell::RefCell<Vec<PxRect>> =
+            const { std::cell::RefCell::new(Vec::new()) };
+    }
+
     struct TestWindow;
     impl OverlaySpec for TestWindow {
         const NAME: &'static str = "VmOverlayHostRegression";
@@ -1918,6 +1933,10 @@ mod tests {
                     Some(LPARAM(0)),
                 );
             }
+        }
+
+        fn drag_moved(bounds: PxRect) {
+            DRAG_REPORTS.with(|reports| reports.borrow_mut().push(bounds));
         }
     }
     struct TestWindowGuard(HWND);
@@ -2252,6 +2271,34 @@ mod tests {
             None,
         );
         assert_eq!(origin(window.0), after, "收掉之后不该再跟着动");
+    }
+
+    /// 球菜单 / 气泡要跟着球走，靠的是宿主在拖拽会话的每一步把窗口矩形报给 spec。
+    #[test]
+    fn native_host_reports_every_drag_step_to_the_spec() {
+        let _seams = super::super::test_seams::OffscreenGuard::new(96);
+        let window = TestWindowGuard(create_window::<TestWindow>().unwrap());
+        DRAG_REPORTS.with(|reports| reports.borrow_mut().clear());
+        let now = overlay_now();
+        execute::<TestWindow>(window.0, vec![WindowOp::BeginDrag], now, None);
+        execute::<TestWindow>(
+            window.0,
+            vec![WindowOp::DragBy { dx: 30, dy: -20 }],
+            now,
+            None,
+        );
+        execute::<TestWindow>(window.0, vec![WindowOp::EndDrag], now, None);
+
+        let mut rect = RECT::default();
+        // SAFETY: 出参指向栈上的 RECT，窗口刚建好必然有效。
+        unsafe { GetWindowRect(window.0, &mut rect) }.unwrap();
+        let reports = DRAG_REPORTS.with(|reports| reports.borrow().clone());
+        assert_eq!(reports.len(), 3, "开始 / 位移 / 结束各报一次");
+        assert_eq!(
+            reports[2],
+            px_rect(rect),
+            "报的是窗口此刻的真实矩形（跨屏时系统可能已经改过它的尺寸）"
+        );
     }
 
     #[test]

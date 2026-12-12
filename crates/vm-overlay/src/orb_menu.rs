@@ -108,8 +108,14 @@ impl Item {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Command {
-    /// 弹出菜单。orb 为球的屏幕矩形，work 为它所在屏的工作区（都是 DesktopPx）。
-    Show { orb: PxRect, work: PxRect },
+    /// 弹出菜单。orb 为球的屏幕矩形，work 为它所在屏的工作区（都是 DesktopPx）；
+    /// `dpi` 是这组摆位的换算基准（球所在屏的有效 DPI）。
+    Show { orb: PxRect, work: PxRect, dpi: u32 },
+    /// 菜单开着时把窗口重新摆到球的正上方（拖球时跟随）。
+    ///
+    /// 只挪位置：不重开淡入、不清悬停。球动的时候菜单要**重新摆位**而不是平移 —— 摆位是
+    /// 相对球算的（球顶留 8px、水平居中、夹进所在屏的工作区），球跨屏后工作区与缩放都换了。
+    Reposition { orb: PxRect, work: PxRect, dpi: u32 },
     Hide,
 }
 
@@ -153,6 +159,8 @@ pub struct OrbMenu {
     hover_elapsed: [f32; COUNT],
     dpi: u32,
     bounds: PxRect,
+    /// `bounds` 的换算基准：窗口物理尺寸是按哪块屏的缩放算出来的。
+    bounds_dpi: u32,
     look: Look,
 }
 
@@ -179,6 +187,7 @@ impl OrbMenu {
                 (f64::from(width) * scale).round() as i32,
                 (f64::from(height) * scale).round() as i32,
             ),
+            bounds_dpi: dpi,
             look: *look,
         }
     }
@@ -199,6 +208,21 @@ impl OrbMenu {
         Rect::new(left, top, left + BTN, top + BTN)
     }
 
+    /// 按球所在屏的缩放算出菜单窗口的矩形（`dpi` 是那块屏的有效 DPI）。
+    ///
+    /// 弹出与拖拽跟随共用这一套：菜单的摆位规则只有一份，两条路径不会各算各的。
+    fn placed(&self, orb: PxRect, work: PxRect, dpi: u32) -> PxRect {
+        let (width, height) = self.logical_size();
+        let scale = f64::from(dpi.max(96)) / 96.0;
+        let size = (
+            (f64::from(width) * scale).round() as i32,
+            (f64::from(height) * scale).round() as i32,
+        );
+        let gap = (f64::from(ORB_GAP) * scale).round() as i32;
+        let (x, y) = place(orb, size, gap, work);
+        PxRect::new(x, y, size.0, size.1)
+    }
+
     fn set_fade(&mut self, to: f32) {
         self.fade_from = self.fade;
         self.fade_to = to;
@@ -213,16 +237,9 @@ impl<T: TextEngine> OverlayModel<T> for OrbMenu {
 
     fn apply(&mut self, command: Command, _cx: &Cx<'_, T>) -> Ops<OrbMenuAction> {
         match command {
-            Command::Show { orb, work } => {
-                let (width, height) = self.logical_size();
-                let scale = f64::from(self.dpi.max(96)) / 96.0;
-                let size = (
-                    (f64::from(width) * scale).round() as i32,
-                    (f64::from(height) * scale).round() as i32,
-                );
-                let gap = (f64::from(ORB_GAP) * scale).round() as i32;
-                let (x, y) = place(orb, size, gap, work);
-                self.bounds = PxRect::new(x, y, size.0, size.1);
+            Command::Show { orb, work, dpi } => {
+                self.bounds = self.placed(orb, work, dpi);
+                self.bounds_dpi = dpi;
                 self.visible = true;
                 self.hover = None;
                 self.press = None;
@@ -235,6 +252,19 @@ impl<T: TextEngine> OverlayModel<T> for OrbMenu {
                     WindowOp::Redraw,
                     WindowOp::RaiseTopmost,
                 ]
+            }
+            Command::Reposition { orb, work, dpi } => {
+                if !self.visible {
+                    return Vec::new();
+                }
+                let bounds = self.placed(orb, work, dpi);
+                // 摆位没变就不必再动窗口：拖拽每一步都会报一次，原地踏步的那几次不该刷屏。
+                if bounds == self.bounds && dpi == self.bounds_dpi {
+                    return Vec::new();
+                }
+                self.bounds = bounds;
+                self.bounds_dpi = dpi;
+                vec![WindowOp::SetBounds(bounds), WindowOp::Redraw]
             }
             Command::Hide => {
                 self.visible = false;
@@ -289,7 +319,16 @@ impl<T: TextEngine> OverlayModel<T> for OrbMenu {
                 if dpi != 0 {
                     self.dpi = dpi;
                 }
+                // 系统建议矩形是「窗口在**旧 DPI** 下的物理矩形 × 新旧 DPI 之比」。
+                //
+                // bounds 已经按这个 dpi 算好时（应用层按球所在屏的缩放推过来的），再折算一遍
+                // 窗口就比内容矮、内容被裁掉一截；bounds 还是旧 DPI 下的尺寸时（窗口被挪到了
+                // 另一块屏），建议矩形才是把它折算到新屏的答案，必须采纳。
+                if self.bounds_dpi == dpi {
+                    return vec![WindowOp::Redraw];
+                }
                 self.bounds = suggested;
+                self.bounds_dpi = dpi;
                 vec![WindowOp::SetBounds(suggested), WindowOp::Redraw]
             }
             _ => Vec::new(),
@@ -417,6 +456,16 @@ mod tests {
     use super::*;
 
     const WORK: PxRect = PxRect::new(0, 0, 1920, 1040);
+    const ORB: PxRect = PxRect::new(100, 400, 40, 40);
+
+    fn cx<'a>(now: Instant, text: &'a crate::testing::FakeText, dpi: u32) -> Cx<'a, crate::testing::FakeText> {
+        Cx {
+            now,
+            dpi,
+            area: PxRect::default(),
+            text,
+        }
+    }
 
     #[test]
     fn menu_sits_centered_above_the_orb_with_an_eight_pixel_gap() {
@@ -439,5 +488,144 @@ mod tests {
         assert_eq!(second.left - first.right, GAP);
         assert_eq!(first.left, BORDER + PAD);
         assert_eq!(first.top, BORDER + PAD);
+    }
+
+    /// 应用层按球所在屏的缩放推过来的摆位**已经是目标屏尺寸**；窗口因此跨屏时，系统给的
+    /// 建议矩形是拿建窗屏的 DPI 再折算一遍，采纳它窗口就比内容矮，菜单被裁掉一截。
+    #[test]
+    fn a_menu_already_placed_for_the_target_monitor_survives_a_dpi_change() {
+        use crate::testing::FakeText;
+
+        let now = Instant::now();
+        let text = FakeText;
+        let mut model = OrbMenu::new(168, &Look::WINDOWS_LEGACY);
+        OverlayModel::<FakeText>::apply(
+            &mut model,
+            Command::Show {
+                orb: ORB,
+                work: WORK,
+                dpi: 144,
+            },
+            &cx(now, &text, 168),
+        );
+        let placed = model.bounds;
+        // 建议矩形 = 菜单在 168 屏上的尺寸 × 144/168，比已经算好的目标屏尺寸矮一截。
+        let suggested = PxRect::new(placed.x, placed.y, placed.width - 44, placed.height - 13);
+        let ops = OverlayModel::<FakeText>::window_event(
+            &mut model,
+            WindowEvent::DpiChanged {
+                dpi: 144,
+                suggested,
+            },
+            &cx(now, &text, 168),
+        );
+
+        assert_eq!(model.bounds, placed, "已经是目标屏尺寸的菜单窗口不该被建议矩形覆盖");
+        assert!(
+            !ops.iter().any(|op| matches!(op, WindowOp::SetBounds(_))),
+            "不该再让宿主按建议矩形挪窗口"
+        );
+    }
+
+    /// 反过来：菜单窗口尺寸还是**旧屏** DPI 下的物理尺寸时（窗口被挪到了另一块屏），
+    /// 系统建议矩形正是把它折算到新屏的答案，必须采纳 —— 否则内容按新 DPI 画进旧尺寸的窗口。
+    #[test]
+    fn a_menu_moved_to_another_monitor_takes_the_suggested_rect() {
+        use crate::testing::FakeText;
+
+        let now = Instant::now();
+        let text = FakeText;
+        let mut model = OrbMenu::new(96, &Look::WINDOWS_LEGACY);
+        OverlayModel::<FakeText>::apply(
+            &mut model,
+            Command::Show {
+                orb: ORB,
+                work: WORK,
+                dpi: 96,
+            },
+            &cx(now, &text, 96),
+        );
+        let suggested = PxRect::new(2400, 300, 267, 78);
+        let ops = OverlayModel::<FakeText>::window_event(
+            &mut model,
+            WindowEvent::DpiChanged {
+                dpi: 144,
+                suggested,
+            },
+            &cx(now, &text, 144),
+        );
+
+        assert_eq!(model.bounds, suggested, "旧屏尺寸的菜单窗口必须按建议矩形折算到新屏");
+        assert!(ops.contains(&WindowOp::SetBounds(suggested)));
+    }
+
+    /// 用户实测：菜单开着时拖球，菜单留在原地不跟着动。
+    ///
+    /// 菜单的位置是**相对球**算的（球顶留 8px、水平居中、夹进所在屏的工作区），所以跟随要
+    /// 重新摆位而不是把旧位置平移过去 —— 球被拖到另一块屏的工作区边上时，菜单必须夹在
+    /// 新工作区里。
+    #[test]
+    fn dragging_the_orb_re_places_the_menu_inside_the_new_work_area() {
+        use crate::testing::FakeText;
+
+        let now = Instant::now();
+        let text = FakeText;
+        let mut model = OrbMenu::new(96, &Look::WINDOWS_LEGACY);
+        OverlayModel::<FakeText>::apply(
+            &mut model,
+            Command::Show {
+                orb: ORB,
+                work: WORK,
+                dpi: 96,
+            },
+            &cx(now, &text, 96),
+        );
+        // 球被拖到右边那块屏的右下角。
+        let orb = PxRect::new(3400, 1000, 40, 40);
+        let work = PxRect::new(1920, 0, 1920, 1040);
+        let ops = OverlayModel::<FakeText>::apply(
+            &mut model,
+            Command::Reposition {
+                orb,
+                work,
+                dpi: 96,
+            },
+            &cx(now, &text, 96),
+        );
+
+        let (width, height) = menu_size();
+        assert_eq!(
+            (model.bounds.x, model.bounds.y),
+            place(orb, (width as i32, height as i32), 8, work),
+            "菜单要按球在新位置重新摆位"
+        );
+        assert!(
+            model.bounds.x >= work.x
+                && model.bounds.right() <= work.right()
+                && model.bounds.y >= work.y
+                && model.bounds.bottom() <= work.bottom(),
+            "菜单必须夹在新屏的工作区里"
+        );
+        assert!(ops.contains(&WindowOp::SetBounds(model.bounds)));
+    }
+
+    #[test]
+    fn repositioning_a_menu_that_is_not_open_does_nothing() {
+        use crate::testing::FakeText;
+
+        let now = Instant::now();
+        let text = FakeText;
+        let mut model = OrbMenu::new(96, &Look::WINDOWS_LEGACY);
+        let ops = OverlayModel::<FakeText>::apply(
+            &mut model,
+            Command::Reposition {
+                orb: ORB,
+                work: WORK,
+                dpi: 96,
+            },
+            &cx(now, &text, 96),
+        );
+        assert!(ops.is_empty());
+        assert!(!model.visible);
     }
 }

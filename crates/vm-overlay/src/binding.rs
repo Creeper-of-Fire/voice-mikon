@@ -158,6 +158,11 @@ pub fn install(presenter: Arc<VoiceBarPresenter>, hooks: Hooks) -> OverlayBindin
     let for_indicator = Arc::clone(&shared);
     let _ = indicator::set_action_handler(move |action| for_indicator.on_indicator_action(action));
 
+    // 拖球期间窗口每挪一步都要让菜单 / 气泡重新摆位：它们是独立窗口，不会自己跟过来。
+    // 宿主在窗口线程上同步回调（不走动作回传），菜单才跟得紧。
+    let for_drag = Arc::clone(&shared);
+    let _ = capsule::set_drag_observer(move |bounds| for_drag.on_orb_dragged(bounds));
+
     // ⚠ 订阅顺序即初始投递顺序（订阅即投递当前值）：球的显隐必须先于显示状态就位，
     // 否则装配期先收到一次 `orb` 模式时还不知道球开着，会把窗口误收一次。
     let s = Arc::clone(&shared);
@@ -341,20 +346,23 @@ impl Shared {
         if text.trim().is_empty() {
             return;
         }
-        let (orb, work) = self.orb_rect_and_work();
-        indicator::show(text, orb, work);
-    }
-
-    /// 球的屏幕矩形（DesktopPx）与它所在屏的工作区。
-    fn orb_rect_and_work(&self) -> (PxRect, PxRect) {
-        // 优先用窗口的实际矩形：气泡要跟着球**此刻**的位置（拖拽是系统接管的，
-        // 接线层记下的那份只在拖完松手时更新）；窗口还没建好时退回记下的那份。
+        // 气泡要跟着球**此刻**的位置（接线层记下的那份只在拖完松手时更新）；
+        // 窗口还没建好时退回记下的那份。
         let bounds = host::window_bounds::<CapsuleWindow>()
             .unwrap_or_else(|| self.lock_state().bounds);
+        let (orb, work, dpi) = self.orb_rect_and_work(bounds);
+        indicator::show(text, orb, work, dpi);
+    }
+
+    /// 球的屏幕矩形（DesktopPx）、它所在屏的工作区与该屏的有效 DPI。
+    ///
+    /// `bounds` 是球窗口此刻的物理矩形 —— 拖拽期间由宿主逐段报过来。
+    fn orb_rect_and_work(&self, bounds: PxRect) -> (PxRect, PxRect, u32) {
         // 球的矩形用数据层同一套换算；所在屏现查（球可能被拖到另一块屏上）。
         let info = monitor_at_rect(bounds);
         let scale = info.as_ref().map(|info| f64::from(info.scale())).unwrap_or(1.0);
-        let work = info.map(|info| info.work).unwrap_or_default();
+        let work = info.as_ref().map(|info| info.work).unwrap_or_default();
+        let dpi = info.as_ref().map(|info| info.dpi).unwrap_or(0);
         let (x, y) = orb::orb_screen_position(
             bounds.x,
             bounds.y,
@@ -363,19 +371,32 @@ impl Shared {
             scale,
         );
         let size = (f64::from(orb::ORB_SIZE) * scale).round() as i32;
-        (PxRect::new(x, y, size, size), work)
+        (PxRect::new(x, y, size, size), work, dpi)
     }
 
     fn on_open_orb_menu(&self, orb: PxRect) {
-        // 菜单按球所在屏的工作区选边摆放（数据层的 orb_menu::place 负责夹取）。
-        let work = monitor::monitor_at(orb.x + orb.width / 2, orb.y + orb.height / 2)
-            .map(|info| info.work)
-            .unwrap_or_else(|| {
-                monitor_at_rect(self.lock_state().bounds)
-                    .map(|info| info.work)
-                    .unwrap_or_default()
-            });
-        orb_menu::show(orb, work);
+        // 菜单按球所在屏的工作区选边摆放（数据层的 orb_menu::place 负责夹取）；
+        // 该屏的有效 DPI 一并交出去：菜单窗口的物理尺寸是按它算的，窗口因此跨屏时
+        // 系统给的建议矩形是拿旧 DPI 再折算一遍，模型据此知道不该再折算。
+        let info = monitor::monitor_at(orb.x + orb.width / 2, orb.y + orb.height / 2)
+            .or_else(|| monitor_at_rect(self.lock_state().bounds));
+        let work = info.as_ref().map(|info| info.work).unwrap_or_default();
+        let dpi = info.as_ref().map(|info| info.dpi).unwrap_or(0);
+        orb_menu::show(orb, work, dpi);
+    }
+
+    /// 拖球途中窗口每挪一步都会走到这里（宿主在窗口线程上同步调用）。
+    ///
+    /// 菜单与气泡是独立窗口，位置**相对球**算（球顶留 8px、水平居中、夹进所在屏的工作区）——
+    /// 所以球动的时候要**重新摆位**而不是平移：球跨屏后工作区与缩放都换了，平移过去菜单会
+    /// 跑到新屏外面或者尺寸对不上。
+    fn on_orb_dragged(&self, bounds: PxRect) {
+        if self.is_closed() {
+            return;
+        }
+        let (orb, work, dpi) = self.orb_rect_and_work(bounds);
+        orb_menu::reposition(orb, work, dpi);
+        indicator::reposition(orb, work, dpi);
     }
 
     // ------------------------------------------------------------ 位置记忆
@@ -388,9 +409,9 @@ impl Shared {
             .as_ref()
             .map(|load| load())
             .unwrap_or_default();
-        // 记住的那块屏找不到了（拔了 / 改名了）就退回主屏 —— 球总得有个地方待。
-        let Some(info) = monitor::monitor_by_device(&device).or_else(|| monitor::monitor_at(0, 0))
-        else {
+        // 有记忆就按记住的设备名找屏；没有记忆 / 那块屏找不到了（拔了 / 改名了）才退回主屏
+        // —— 球总得有个地方待。主屏是系统标的那块，不是「(0, 0) 所在的那块」。
+        let Some(info) = monitor::monitor_by_device(&device).or_else(monitor::primary) else {
             return;
         };
         let scale = f64::from(info.scale());

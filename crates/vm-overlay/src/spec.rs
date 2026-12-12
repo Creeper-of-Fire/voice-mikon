@@ -4,6 +4,7 @@
 
 //! 一个原生窗口的声明：两个平台的宿主只凭它完成建窗、命令投递与动作回传。
 use crate::canvas::TextEngine;
+use crate::geom::PxRect;
 use crate::look::Look;
 use crate::window::OverlayModel;
 
@@ -44,4 +45,10 @@ pub trait OverlaySpec: 'static {
     fn model<T: TextEngine + 'static>(dpi: u32, look: &Look) -> Self::Model<T>;
     /// 应用动作出口；在窗口线程、主线程或渲染线程调用，必须立即返回。
     fn dispatch(action: Self::Action);
+    /// 拖拽会话的每一步（开始 / 每段位移 / 结束）在窗口线程上同步回调一次，
+    /// `bounds` 是窗口此刻的物理矩形；缺省不关心。
+    ///
+    /// 挂在球上的东西（球菜单 / 提示气泡）是**独立窗口**，位置相对球算 —— 球被拖动时
+    /// 它们不会自己跟过来，得由应用层重新摆位。宿主只负责把窗口矩形报出去。
+    fn drag_moved(_bounds: PxRect) {}
 }

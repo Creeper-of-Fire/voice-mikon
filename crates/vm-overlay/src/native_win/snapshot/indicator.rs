@@ -35,6 +35,7 @@ fn native_smoke_indicator() {
                 text: "模型还在加载".into(),
                 orb: ORB,
                 work: WORK,
+                dpi,
             },
         );
         s.advance(SETTLE_MS);

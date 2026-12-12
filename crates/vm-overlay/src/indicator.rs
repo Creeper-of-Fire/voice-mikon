@@ -31,13 +31,19 @@ const AUTO_HIDE: Duration = Duration::from_millis(2200);
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Command {
-    /// 冒出一句提示。orb 为球的屏幕矩形，work 为它所在屏的工作区（都是 DesktopPx）。
+    /// 冒出一句提示。orb 为球的屏幕矩形，work 为它所在屏的工作区（都是 DesktopPx）；
+    /// `dpi` 是这组摆位的换算基准（球所在屏的有效 DPI）。
     /// 空串 = 不显示（capsule.js 的 showOrbHint 对空文本直接 hideOrbHint）。
     Show {
         text: String,
         orb: PxRect,
         work: PxRect,
+        dpi: u32,
     },
+    /// 气泡还在时把它重新摆到球的正上方（拖球时跟随）。
+    ///
+    /// 只挪位置：不重排文字、不重置自动消失的计时 —— 拖一下不等于这句提示重新说了一遍。
+    Reposition { orb: PxRect, work: PxRect, dpi: u32 },
     Hide,
 }
 
@@ -59,6 +65,8 @@ pub struct Indicator<L> {
     deadline: Option<Instant>,
     dpi: u32,
     bounds: PxRect,
+    /// `bounds` 的换算基准：窗口物理尺寸是按哪块屏的缩放算出来的。
+    bounds_dpi: u32,
     look: Look,
 }
 
@@ -75,6 +83,7 @@ impl<L: Clone> Indicator<L> {
             deadline: None,
             dpi,
             bounds: PxRect::new(0, 0, 1, 1),
+            bounds_dpi: dpi,
             look: *look,
         }
     }
@@ -121,6 +130,21 @@ impl<L: Clone> Indicator<L> {
             });
     }
 
+    /// 按球所在屏的缩放算出气泡窗口的矩形（`dpi` 是那块屏的有效 DPI）。
+    ///
+    /// 冒出与拖拽跟随共用这一套：气泡的摆位规则只有一份，两条路径不会各算各的。
+    fn placed(&self, orb: PxRect, work: PxRect, dpi: u32) -> PxRect {
+        let (width, height) = self.logical_size();
+        let scale = f64::from(dpi.max(96)) / 96.0;
+        let size = (
+            (f64::from(width) * scale).round() as i32,
+            (f64::from(height) * scale).round() as i32,
+        );
+        let gap = (f64::from(ORB_GAP) * scale).round() as i32;
+        let (x, y) = place(orb, size, gap, work);
+        PxRect::new(x, y, size.0, size.1)
+    }
+
     fn set_fade(&mut self, to: f32) {
         self.fade_from = self.fade;
         self.fade_to = to;
@@ -135,21 +159,19 @@ impl<T: TextEngine> OverlayModel<T> for Indicator<T::Layout> {
 
     fn apply(&mut self, command: Command, cx: &Cx<'_, T>) -> Ops<IndicatorAction> {
         match command {
-            Command::Show { text, orb, work } => {
+            Command::Show {
+                text,
+                orb,
+                work,
+                dpi,
+            } => {
                 if text.trim().is_empty() {
                     return self.apply(Command::Hide, cx);
                 }
                 self.text = text;
                 self.measure(cx.text);
-                let (width, height) = self.logical_size();
-                let scale = f64::from(self.dpi.max(96)) / 96.0;
-                let size = (
-                    (f64::from(width) * scale).round() as i32,
-                    (f64::from(height) * scale).round() as i32,
-                );
-                let gap = (f64::from(ORB_GAP) * scale).round() as i32;
-                let (x, y) = place(orb, size, gap, work);
-                self.bounds = PxRect::new(x, y, size.0, size.1);
+                self.bounds = self.placed(orb, work, dpi);
+                self.bounds_dpi = dpi;
                 self.visible = true;
                 self.set_fade(1.0);
                 self.deadline = Some(cx.now + AUTO_HIDE);
@@ -158,6 +180,19 @@ impl<T: TextEngine> OverlayModel<T> for Indicator<T::Layout> {
                     WindowOp::Redraw,
                     WindowOp::RaiseTopmost,
                 ]
+            }
+            Command::Reposition { orb, work, dpi } => {
+                if !self.visible {
+                    return Vec::new();
+                }
+                let bounds = self.placed(orb, work, dpi);
+                // 摆位没变就不必再动窗口：拖拽每一步都会报一次，原地踏步的那几次不该刷屏。
+                if bounds == self.bounds && dpi == self.bounds_dpi {
+                    return Vec::new();
+                }
+                self.bounds = bounds;
+                self.bounds_dpi = dpi;
+                vec![WindowOp::SetBounds(bounds), WindowOp::Redraw]
             }
             Command::Hide => {
                 self.deadline = None;
@@ -178,7 +213,16 @@ impl<T: TextEngine> OverlayModel<T> for Indicator<T::Layout> {
                 if dpi != 0 {
                     self.dpi = dpi;
                 }
+                // 系统建议矩形是「窗口在**旧 DPI** 下的物理矩形 × 新旧 DPI 之比」。
+                //
+                // bounds 已经按这个 dpi 算好时（应用层按球所在屏的缩放推过来的），再折算一遍
+                // 窗口就比内容矮、内容被裁掉一截；bounds 还是旧 DPI 下的尺寸时（窗口被挪到了
+                // 另一块屏），建议矩形才是把它折算到新屏的答案，必须采纳。
+                if self.bounds_dpi == dpi {
+                    return vec![WindowOp::Redraw];
+                }
                 self.bounds = suggested;
+                self.bounds_dpi = dpi;
                 vec![WindowOp::SetBounds(suggested), WindowOp::Redraw]
             }
             _ => Vec::new(),
@@ -287,6 +331,7 @@ mod tests {
                 text: "模型还在加载".into(),
                 orb: PxRect::new(100, 400, 40, 40),
                 work: PxRect::new(0, 0, 1920, 1040),
+                dpi: 96,
             },
             &cx(now),
         );
@@ -331,10 +376,100 @@ mod tests {
                 text: "   ".into(),
                 orb: PxRect::new(0, 0, 40, 40),
                 work: PxRect::new(0, 0, 1920, 1040),
+                dpi: 96,
             },
             &cx,
         );
         assert!(!model.visible);
     }
 
+    /// 应用层按球所在屏的缩放推过来的摆位已经是目标屏尺寸；窗口因此跨屏时系统给的建议矩形
+    /// 是拿建窗屏的 DPI 再折算一遍，采纳它窗口就比内容矮。
+    #[test]
+    fn a_hint_already_placed_for_the_target_monitor_survives_a_dpi_change() {
+        let now = Instant::now();
+        let text = FakeText;
+        let cx = Cx {
+            now,
+            dpi: 168,
+            area: PxRect::default(),
+            text: &text,
+        };
+        let mut model =
+            Indicator::<std::rc::Rc<crate::testing::FakeLayout>>::new(168, &Look::WINDOWS_LEGACY);
+        OverlayModel::<FakeText>::apply(
+            &mut model,
+            Command::Show {
+                text: "模型还在加载".into(),
+                orb: PxRect::new(100, 400, 40, 40),
+                work: PxRect::new(0, 0, 1920, 1040),
+                dpi: 144,
+            },
+            &cx,
+        );
+        let placed = model.bounds;
+        let suggested = PxRect::new(placed.x, placed.y, placed.width - 40, placed.height - 12);
+        let ops = OverlayModel::<FakeText>::window_event(
+            &mut model,
+            WindowEvent::DpiChanged {
+                dpi: 144,
+                suggested,
+            },
+            &cx,
+        );
+
+        assert_eq!(model.bounds, placed, "已经是目标屏尺寸的气泡窗口不该被建议矩形覆盖");
+        assert!(!ops.iter().any(|op| matches!(op, WindowOp::SetBounds(_))));
+    }
+
+    /// 气泡挂在球上，拖球时同样要重新摆位；但摆位不等于把这句话重新说一遍 ——
+    /// 2200ms 的自动消失计时不能跟着被重置。
+    #[test]
+    fn dragging_the_orb_re_places_the_hint_without_restarting_its_dwell() {
+        let now = Instant::now();
+        let text = FakeText;
+        let cx = Cx {
+            now,
+            dpi: 96,
+            area: PxRect::default(),
+            text: &text,
+        };
+        let mut model =
+            Indicator::<std::rc::Rc<crate::testing::FakeLayout>>::new(96, &Look::WINDOWS_LEGACY);
+        OverlayModel::<FakeText>::apply(
+            &mut model,
+            Command::Show {
+                text: "模型还在加载".into(),
+                orb: PxRect::new(100, 400, 40, 40),
+                work: PxRect::new(0, 0, 1920, 1040),
+                dpi: 96,
+            },
+            &cx,
+        );
+        let before = model.bounds;
+        let deadline = model.deadline;
+
+        let orb = PxRect::new(3400, 1000, 40, 40);
+        let work = PxRect::new(1920, 0, 1920, 1040);
+        let ops = OverlayModel::<FakeText>::apply(
+            &mut model,
+            Command::Reposition {
+                orb,
+                work,
+                dpi: 96,
+            },
+            &cx,
+        );
+
+        assert_ne!(model.bounds, before, "气泡要跟着球挪");
+        assert!(
+            model.bounds.x >= work.x
+                && model.bounds.right() <= work.right()
+                && model.bounds.y >= work.y
+                && model.bounds.bottom() <= work.bottom(),
+            "气泡必须夹在新屏的工作区里"
+        );
+        assert_eq!(model.deadline, deadline, "重新摆位不该重置自动消失的计时");
+        assert!(ops.contains(&WindowOp::SetBounds(model.bounds)));
+    }
 }

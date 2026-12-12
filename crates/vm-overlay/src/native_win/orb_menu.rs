@@ -58,10 +58,19 @@ pub fn started() -> bool {
     host::started::<OrbMenuWindow>()
 }
 
-/// 弹出菜单；orb 为球的屏幕矩形，work 为球所在屏的工作区，模型据此选边摆放。
-pub fn show(orb: PxRect, work: PxRect) {
+/// 弹出菜单；orb 为球的屏幕矩形，work 为球所在屏的工作区，`dpi` 为该屏的有效 DPI
+/// （这组摆位的换算基准），模型据此选边摆放。
+pub fn show(orb: PxRect, work: PxRect, dpi: u32) {
     VISIBLE.store(true, Ordering::Release);
-    host::post::<OrbMenuWindow>(Command::Show { orb, work });
+    host::post::<OrbMenuWindow>(Command::Show { orb, work, dpi });
+}
+
+/// 菜单开着时把它重新摆到球的正上方（拖球跟随）；菜单没开就不建窗也不投递。
+pub fn reposition(orb: PxRect, work: PxRect, dpi: u32) {
+    if !is_visible() {
+        return;
+    }
+    host::post_if_started::<OrbMenuWindow>(Command::Reposition { orb, work, dpi });
 }
 
 pub fn hide() {

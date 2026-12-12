@@ -15,6 +15,10 @@ use windows::Win32::Graphics::Gdi::{
     EnumDisplayMonitors, GetMonitorInfoW, MonitorFromPoint, MonitorFromWindow, HDC, HMONITOR,
     MONITORINFO, MONITORINFOEXW, MONITOR_DEFAULTTONEAREST,
 };
+
+/// `MONITORINFOF_PRIMARY`（winuser.h）：`MONITORINFO::dwFlags` 里标主屏的那一位。
+/// 本 crate 用的这一版 windows crate 没有导出它，按头文件的定义原样写出来。
+const MONITORINFOF_PRIMARY: u32 = 1;
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 
 /// 一块显示器的几何与缩放；全部为虚拟桌面物理像素。
@@ -28,6 +32,8 @@ pub struct MonitorInfo {
     pub work: PxRect,
     /// 该屏的有效 DPI（96 = 100%）。
     pub dpi: u32,
+    /// 系统标的主显示器（`MONITORINFOF_PRIMARY`）。
+    pub is_primary: bool,
 }
 
 impl MonitorInfo {
@@ -79,6 +85,7 @@ fn info_for(monitor: HMONITOR) -> Option<MonitorInfo> {
         monitor: px_rect(info.monitorInfo.rcMonitor),
         work: px_rect(info.monitorInfo.rcWork),
         dpi: dpi_x,
+        is_primary: info.monitorInfo.dwFlags & MONITORINFOF_PRIMARY != 0,
     })
 }
 
@@ -126,6 +133,24 @@ pub fn monitors() -> Vec<MonitorInfo> {
     out
 }
 
+/// 主显示器：Windows 用 `MONITORINFOF_PRIMARY` 标出来的那块屏。
+///
+/// 不是「虚拟桌面原点 (0, 0) 所在的那块」—— 主屏可以被用户摆到任意位置，那时 (0, 0)
+/// 启发式会选错屏。枚举不到带标志的屏时才退回 (0, 0) 启发式，再不行给第一块
+/// （与 C# 的 `Monitors.PrimaryMonitor` 同一套兜底顺序）。
+pub fn primary() -> Option<MonitorInfo> {
+    let all = monitors();
+    all.iter()
+        .find(|info| info.is_primary)
+        .cloned()
+        .or_else(|| {
+            all.iter()
+                .find(|info| info.monitor.x == 0 && info.monitor.y == 0)
+                .cloned()
+        })
+        .or_else(|| all.first().cloned())
+}
+
 /// 按设备名找显示器；设备已拔掉或改名时为 None（调用方回退默认位置）。
 pub fn monitor_by_device(device: &str) -> Option<MonitorInfo> {
     monitors().into_iter().find(|info| info.device == device)
@@ -152,6 +177,18 @@ mod tests {
             let expected = if info.dpi == 0 { 1.0 } else { info.dpi as f32 / 96.0 };
             assert!((info.scale() - expected).abs() < f32::EPSILON);
         }
+    }
+
+    #[test]
+    fn the_primary_monitor_is_the_one_the_system_flags() {
+        let all = monitors();
+        let primary = primary().expect("至少应有一块主屏");
+        assert!(all.contains(&primary), "主屏必须是枚举结果里的一块");
+        // 系统带标志的那块屏就是主屏（枚举不到带标志的屏时才走兜底）。
+        if let Some(flagged) = all.iter().find(|info| info.is_primary) {
+            assert_eq!(&primary, flagged);
+        }
+        assert_eq!(monitor_by_device(&primary.device).as_ref(), Some(&primary));
     }
 
     #[test]

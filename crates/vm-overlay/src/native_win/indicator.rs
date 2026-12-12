@@ -53,13 +53,20 @@ pub fn started() -> bool {
     host::started::<IndicatorWindow>()
 }
 
-/// 冒出一句提示；空串等于不显示。orb 为球的屏幕矩形，work 为球所在屏的工作区。
-pub fn show(text: impl Into<String>, orb: PxRect, work: PxRect) {
+/// 冒出一句提示；空串等于不显示。orb 为球的屏幕矩形，work 为球所在屏的工作区，
+/// `dpi` 为该屏的有效 DPI（这组摆位的换算基准）。
+pub fn show(text: impl Into<String>, orb: PxRect, work: PxRect, dpi: u32) {
     host::post::<IndicatorWindow>(Command::Show {
         text: text.into(),
         orb,
         work,
+        dpi,
     });
+}
+
+/// 气泡还在时把它重新摆到球的正上方（拖球跟随）；窗口还没建过就不投递。
+pub fn reposition(orb: PxRect, work: PxRect, dpi: u32) {
+    host::post_if_started::<IndicatorWindow>(Command::Reposition { orb, work, dpi });
 }
 
 pub fn hide() {

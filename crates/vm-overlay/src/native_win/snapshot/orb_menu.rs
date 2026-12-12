@@ -29,7 +29,14 @@ fn native_smoke_orb_menu() {
     let mut snaps = Snapshots::new("orb-menu");
     for dpi in [96, 144] {
         let mut s = snaps.session(DRIVER, dpi);
-        driver::apply(s.hwnd(), Command::Show { orb: ORB, work: WORK });
+        driver::apply(
+            s.hwnd(),
+            Command::Show {
+                orb: ORB,
+                work: WORK,
+                dpi,
+            },
+        );
         s.advance(SETTLE_MS);
         s.shot("default");
         driver::apply(s.hwnd(), Command::Hide);

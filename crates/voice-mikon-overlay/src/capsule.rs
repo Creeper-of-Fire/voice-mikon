@@ -1249,7 +1249,14 @@ impl<T: TextEngine> OverlayModel<T> for Capsule<T::Layout> {
                 self.visible = true;
                 self.requested_visible = true;
                 self.transition.show();
-                vec![WindowOp::Redraw, WindowOp::RaiseTopmost]
+                // `Hide` 在退场开始时发 `SetInteractive(false)`（窗口变成 `WS_EX_TRANSPARENT`），
+                // 交互态只能由 Show/Hide 成对维护：漏掉这一条，一次 Hide 之后窗口就永久穿透。
+                // 宿主的命中测试判据就是 ex-style，不是另存的布尔量。
+                vec![
+                    WindowOp::SetInteractive(true),
+                    WindowOp::Redraw,
+                    WindowOp::RaiseTopmost,
+                ]
             }
             Command::Hide => {
                 self.requested_visible = false;
@@ -2245,5 +2252,44 @@ mod tests {
                 "{mode:?} 不该空转帧"
             );
         }
+    }
+
+    /// 退场把窗口切成穿透态，重新露脸必须把它摘掉。
+    ///
+    /// 宿主的命中测试判据是 ex-style（`WS_EX_TRANSPARENT`），不是另存的布尔量 —— 所以
+    /// 交互态只能由 Show / Hide 成对维护，漏掉 Show 这一条，一次 Hide 之后窗口就永久点不动。
+    #[test]
+    fn showing_again_restores_interactivity() {
+        use crate::testing::{FakeLayout, FakeText};
+        use std::rc::Rc;
+        use std::time::Duration;
+
+        let now = Instant::now();
+        let text = FakeText;
+        let cx = |at: Instant| Cx {
+            now: at,
+            dpi: 96,
+            area: PxRect::default(),
+            text: &text,
+        };
+        let mut model = Capsule::<Rc<FakeLayout>>::new(96, &Look::WINDOWS_LEGACY, now);
+        OverlayModel::<FakeText>::apply(&mut model, Command::Show, &cx(now));
+        // 推够帧让窗口淡入落定：退场要有可见内容可退，才会走穿透那条路。
+        for step in 1..=40 {
+            let at = now + Duration::from_millis(step * 16);
+            OverlayModel::<FakeText>::on_frame(&mut model, 0.016, &cx(at));
+        }
+
+        let hiding = OverlayModel::<FakeText>::apply(&mut model, Command::Hide, &cx(now));
+        assert!(
+            hiding.contains(&WindowOp::SetInteractive(false)),
+            "退场开始时窗口必须切成穿透"
+        );
+
+        let showing = OverlayModel::<FakeText>::apply(&mut model, Command::Show, &cx(now));
+        assert!(
+            showing.contains(&WindowOp::SetInteractive(true)),
+            "重新露脸必须把穿透摘掉"
+        );
     }
 }

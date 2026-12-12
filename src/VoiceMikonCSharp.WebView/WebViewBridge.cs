@@ -68,6 +68,15 @@ public static class WebViewEnvironment
         }
     }
 
+    /// <summary>
+    /// 是否禁用 WebView2 的 GPU 硬件加速（由 <c>--disable-gpu</c> 设）。
+    ///
+    /// <para>⚠ **必须在创建任何窗口之前设好**：WebView2 环境是进程级单例，
+    /// 第一次 <see cref="GetAsync"/> 时创建，之后再改它无效。
+    /// 装配点在 <c>Program.RunGui</c>（<c>GuiHost.Create</c> 建窗之前）。</para>
+    /// </summary>
+    public static bool DisableGpu { get; set; }
+
     private static readonly SemaphoreSlim _gate = new(1, 1);
     private static CoreWebView2Environment? _environment;
 
@@ -98,8 +107,13 @@ public static class WebViewEnvironment
             Directory.CreateDirectory(userData);
 
             // 浏览器可执行文件传 null = 用 Evergreen 运行时（本机已装 157.0.4341.60）。
+            // options 只在 --disable-gpu 时传：默认 null = GPU 加速，行为与原来一字不差。
+            CoreWebView2EnvironmentOptions? options = DisableGpu
+                ? new CoreWebView2EnvironmentOptions("--disable-gpu")
+                : null;
+
             CoreWebView2Environment env = await CoreWebView2Environment
-                .CreateAsync(browserExecutableFolder: null, userDataFolder: userData)
+                .CreateAsync(browserExecutableFolder: null, userDataFolder: userData, options: options)
                 .ConfigureAwait(true);
 
             _environment = env;

@@ -36,6 +36,17 @@ public sealed class AppOptions
     public string? ReplayPath { get; set; }
 
     /// <summary>
+    /// 禁用 WebView2 的 GPU 硬件加速。**默认 true**（关掉）；<c>--enable-gpu</c> 回滚。
+    ///
+    /// <para>实测（2026-12-08，隔离实例 + 只读探测）：GPU 显存 **15.32 MB → 0.00 MB**；
+    /// 透明度正常（窗口 Luma 228.66 vs 周边 235.38 / 231.70，无黑块）；
+    /// 命中图穿透率 **98.46%**（与 GPU 开时完全一致）；球正常偏红。</para>
+    ///
+    /// <para>⚠ **动画流畅度没有实测**（软件渲染可能卡）。卡的话加 <c>--enable-gpu</c>。</para>
+    /// </summary>
+    public bool DisableGpu { get; set; } = true;
+
+    /// <summary>
     /// 本地后端走 mock 模式（不加载真模型）。
     ///
     /// ⚠ **本次新增的开关**（Python 版没有）：自检/测试不能加载真模型 ——
@@ -127,6 +138,16 @@ public sealed class AppOptions
 
                 case "--mock":
                     options.Mock = true;
+                    break;
+
+                case "--disable-gpu":
+                    options.DisableGpu = true;
+                    break;
+
+                case "--enable-gpu":
+                    // 回滚开关：默认已经关掉 GPU 加速（DisableGpu = true），
+                    // 动画卡顿 / 渲染异常时加这个参数恢复硬件加速。
+                    options.DisableGpu = false;
                     break;
 
                 default:

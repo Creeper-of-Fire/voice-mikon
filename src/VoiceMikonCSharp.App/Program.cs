@@ -9,6 +9,7 @@ using VoiceMikonCSharp.Core;
 using VoiceMikonCSharp.Core.Interop;
 using VoiceMikonCSharp.App.Gui;
 using VoiceMikonCSharp.Utils;
+using VoiceMikonCSharp.WebView;
 
 namespace VoiceMikonCSharp.App;
 
@@ -151,6 +152,10 @@ public static class Program
 
             // ---- 5) controller + 6) presenter（AppHost 的构造函数里做完）----
             var host = new AppHost(options, config);
+
+            // GPU 加速开关：必须在建窗前设好（WebView2 环境是进程级单例，
+            // GuiHost.Create 建窗时首次 GetAsync 创建，之后再改无效）。
+            WebViewEnvironment.DisableGpu = options.DisableGpu;
 
             // 进程退出（关窗口 / 未捕获异常）也要走同一条收尾路径。
             AppDomain.CurrentDomain.ProcessExit += (_, _) => host.Shutdown();

@@ -68,10 +68,15 @@ impl DisplayProtocol {
         static TABLE: std::sync::OnceLock<HashMap<&'static str, Option<f64>>> = std::sync::OnceLock::new();
         TABLE.get_or_init(|| {
             let mut m = HashMap::new();
-            m.insert(DisplayModes::RESULT, Some(1.5));
+            // 成功 / 取消：**不驻留，立刻开始收回**（用户拍板）。
+            //
+            // 文字已经注入、取消是用户自己按的 —— 这两件事发生的那一刻用户就都知道了，
+            // 再停 1.5s / 1.0s 只会让界面"卡着不动"。收起的形变动画本身（.8s 快起慢收）
+            // 已经是过渡，不需要额外驻留。
+            m.insert(DisplayModes::RESULT, Some(0.0));
+            m.insert(DisplayModes::CANCELLED, Some(0.0));
             // **无原文**的错误：错误文案要让人看清，停久一点
             m.insert(DisplayModes::ERROR, Some(4.5));
-            m.insert(DisplayModes::CANCELLED, Some(1.0));
             m.insert(DisplayModes::REJECTED, Some(0.6));
             // 带原文的错误态：**无自动转移**（值 None = 不排）。
             //

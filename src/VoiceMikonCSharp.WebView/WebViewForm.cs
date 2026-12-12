@@ -353,7 +353,11 @@ public abstract class WebViewForm : Form
         }
         catch (Exception ex)
         {
-            _log.Warning($"处理前端消息 '{message.Method}' 失败: {ex.Message}");
+            // ⚠ 这里必须记**完整异常**（类型 + 堆栈），不能只记 ex.Message：
+            // 2026-12-09 排查「唤起二维码扫描失败」实测 —— launch_qr_scanner 抛的异常
+            // ex.Message 是空串，只记 Message 日志里就只剩一句「失败: 」，
+            // 既看不出是什么异常、也看不出从哪抛的，排查直接卡死。
+            _log.Warning($"处理前端消息 '{message.Method}' 失败: {ex}");
         }
     }
 

@@ -1525,7 +1525,7 @@
       el.pill.addEventListener('contextmenu', onOrbContextMenu, false);
     }
 
-    // 菜单里的三个出口(点击后 Python 侧才真正执行)
+    // 菜单里的四个出口(点击后宿主侧才真正执行)
     if (el.menuSettings) {
       el.menuSettings.addEventListener('click', function () {
         closeOrbMenu(true);
@@ -1536,6 +1536,12 @@
       el.menuQr.addEventListener('click', function () {
         closeOrbMenu(true);
         callApi('launch_qr_scanner');
+      });
+    }
+    if (el.menuPen) {
+      el.menuPen.addEventListener('click', function () {
+        closeOrbMenu(true);
+        callApi('launch_screen_pen');
       });
     }
     if (el.menuQuit) {
@@ -1644,6 +1650,7 @@
     el.orbMenu = $('orbMenu');
     el.menuSettings = $('menuSettings');
     el.menuQr = $('menuQr');
+    el.menuPen = $('menuPen');
     el.menuQuit = $('menuQuit');
     el.orbHint = $('orbHint');
 

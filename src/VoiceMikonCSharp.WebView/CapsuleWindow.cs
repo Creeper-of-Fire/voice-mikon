@@ -130,6 +130,9 @@ public sealed class CapsuleWindow : WebViewForm
     /// <summary>球菜单里的「二维码扫描」。</summary>
     public event EventHandler? QrScanRequested;
 
+    /// <summary>球菜单里的「屏幕画板」。</summary>
+    public event EventHandler? ScreenPenRequested;
+
     /// <summary>球菜单里的「退出」。</summary>
     public event EventHandler? QuitRequested;
 
@@ -845,6 +848,10 @@ public sealed class CapsuleWindow : WebViewForm
 
             case "launch_qr_scanner":
                 QrScanRequested?.Invoke(this, EventArgs.Empty);
+                break;
+
+            case "launch_screen_pen":
+                ScreenPenRequested?.Invoke(this, EventArgs.Empty);
                 break;
 
             case "selecting_text":

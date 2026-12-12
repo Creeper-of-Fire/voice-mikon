@@ -42,4 +42,32 @@ public static class Companions
         string path = QrScannerPath(baseDirectory);
         return File.Exists(path) ? path : null;
     }
+
+    /// <summary>屏幕画板工具的可执行文件名。</summary>
+    /// <remarks>硬编码的约定名：具体用哪个开源画板还没定（见调研），
+    /// 定下来之后把第三方 exe 按这个名字放进 <c>companions/ScreenPen/</c> 即可，
+    /// 或者连同这里的常量一起改成对方的文件名。</remarks>
+    public const string ScreenPenFileName = "ScreenPen.exe";
+
+    /// <summary>
+    /// 屏幕画板工具的**期望路径**（不判断文件是否存在）。
+    /// </summary>
+    /// <param name="baseDirectory">程序所在目录（通常是 <c>AppContext.BaseDirectory</c>）。</param>
+    public static string ScreenPenPath(string baseDirectory)
+        => Path.Combine(baseDirectory, DirectoryName, "ScreenPen", ScreenPenFileName);
+
+    /// <summary>
+    /// 定位屏幕画板工具的可执行文件；**文件不存在返回 null**。
+    /// </summary>
+    /// <param name="baseDirectory">程序所在目录（通常是 <c>AppContext.BaseDirectory</c>）。</param>
+    public static string? LocateScreenPen(string baseDirectory)
+    {
+        if (string.IsNullOrWhiteSpace(baseDirectory))
+        {
+            return null;
+        }
+
+        string path = ScreenPenPath(baseDirectory);
+        return File.Exists(path) ? path : null;
+    }
 }

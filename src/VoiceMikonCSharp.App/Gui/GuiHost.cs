@@ -175,6 +175,7 @@ public sealed class GuiHost : IDisposable
         binder.QuitRequested += (_, _) => gui.RequestQuit();
         binder.SettingsRequested += (_, _) => gui.OnSettingsRequested();
         binder.QrScanRequested += (_, _) => gui.LaunchQrScanner();
+        binder.ScreenPenRequested += (_, _) => gui.LaunchScreenPen();
 
         // ---- 托盘 ----
         gui.StartTray();
@@ -334,6 +335,10 @@ public sealed class GuiHost : IDisposable
     /// </summary>
     private void LaunchQrScanner()
     {
+        // 入口先落一条：下次排查时能区分「菜单根本没走到这里」与「走到了但后面炸了」。
+        // （2026-12-09 那次失败，三个分支一条日志都没有 —— 光看日志分不清是哪种。）
+        _log.Info("二维码扫描：收到菜单请求");
+
         string? exe = Companions.LocateQrScanner(AppContext.BaseDirectory);
 
         if (exe is null)
@@ -358,8 +363,52 @@ public sealed class GuiHost : IDisposable
         }
         catch (Exception ex)
         {
-            _log.Error($"拉起二维码扫描工具失败: {ex.Message}");
+            // 日志记**完整异常**（类型 + 堆栈）：只记 Message 会丢掉「是什么异常 / 从哪抛的」
+            // （实测有异常 ex.Message 是空串，见 WebViewForm.OnBridgeMessage 的同款注释）。
+            // 给用户看的通知仍用短文案。
+            _log.Error($"拉起二维码扫描工具失败: {ex}");
             _host.Notifier.Publish("error", "qr_scanner_launch_failed", $"拉起二维码扫描工具失败：{ex.Message}");
+        }
+    }
+
+    // ==================== 附属工具（屏幕画板）====================
+
+    /// <summary>
+    /// 球菜单的「屏幕画板」：拉起附属工具（**独立进程**）。
+    /// </summary>
+    /// <para>与二维码扫描同一套语义：不等它、不看它的输出、不管它的死活；
+    /// 工具缺失时**明确报错**（不静默）。本层不引用工具的任何程序集（零 import），
+    /// 只有一行 <c>Process.Start</c> —— 所以第三方画板的许可证与本仓库无关。</para>
+    /// <remarks>硬编码阶段：文件名与路径见 <see cref="Companions.ScreenPenPath"/>，
+    /// 调研选定具体画板后再调整（可能要带命令行参数让它一拉起就进入画图模式）。</remarks>
+    private void LaunchScreenPen()
+    {
+        _log.Info("屏幕画板：收到菜单请求");
+
+        string? exe = Companions.LocateScreenPen(AppContext.BaseDirectory);
+
+        if (exe is null)
+        {
+            string expected = Companions.ScreenPenPath(AppContext.BaseDirectory);
+            _log.Error($"屏幕画板工具不见了: {expected}");
+            _host.Notifier.Publish("error", "screen_pen_missing", $"屏幕画板工具缺失：{expected}");
+            return;
+        }
+
+        try
+        {
+            using Process? process = Process.Start(new ProcessStartInfo(exe)
+            {
+                UseShellExecute = false,
+                WorkingDirectory = System.IO.Path.GetDirectoryName(exe) ?? AppContext.BaseDirectory,
+            });
+
+            _log.Info($"屏幕画板：已拉起附属工具({exe})");
+        }
+        catch (Exception ex)
+        {
+            _log.Error($"拉起屏幕画板工具失败: {ex}");
+            _host.Notifier.Publish("error", "screen_pen_launch_failed", $"拉起屏幕画板工具失败：{ex.Message}");
         }
     }
 

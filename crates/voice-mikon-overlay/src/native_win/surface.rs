@@ -100,9 +100,6 @@ pub(crate) struct LayeredSurface {
     last_dirty_px: Option<RECT>,
     /// 最近一帧的像素 alpha 命中掩码；闲置裁剪释放 DIB 后**仍然留着**（见 [`AlphaMask`]）。
     mask: Option<AlphaMask>,
-    /// 最近一次上屏的整窗透明度（`BLENDFUNCTION::SourceConstantAlpha`）。
-    /// 命中测试要把它乘进去：淡出到看不见的窗口不该继续吞点击。
-    constant_alpha: u8,
     /// 离屏模式下最近一次本应上屏的参数；隐藏后清空，表示窗口不可见。
     #[cfg(test)]
     presented: Option<test_seams::Presented>,
@@ -121,7 +118,6 @@ impl LayeredSurface {
             uploaded_size: None,
             last_dirty_px: None,
             mask: None,
-            constant_alpha: 0,
             #[cfg(test)]
             presented: None,
             #[cfg(test)]
@@ -138,7 +134,6 @@ impl LayeredSurface {
         self.dib = None;
         // 窗口已经藏起来了，留着旧掩码只会让"隐藏后还命中"这种鬼故事有机会发生。
         self.mask = None;
-        self.constant_alpha = 0;
         #[cfg(test)]
         {
             self.presented = None;
@@ -185,14 +180,18 @@ impl LayeredSurface {
         self.mask = None;
     }
 
-    /// 客户区物理像素处的**有效** alpha（像素 alpha × 整窗透明度）；没有掩码时为 `None`。
+    /// 客户区物理像素处的像素 alpha；没有掩码时为 `None`。
     ///
     /// `None` 表示"判不了"（还没出过帧 / 刚换过尺寸 / GPU 合成路径），调用方应保守地
     /// 交给数据层的 `hit()` 矩形判定，而不是当成透明。
+    ///
+    /// **只认像素、不乘整窗透明度**：整窗透明度决定"看得见多少"，不决定"这一下归谁"。
+    /// 窗口淡入的起点整窗透明度是 0，乘进去会把刚露脸的球整窗判成透明 —— 球出现的那
+    /// 一瞬间点它会穿透到底下的窗口。退场不靠这条穿透：`Hide` 在过渡开始时已经发
+    /// `SetInteractive(false)`（`WS_EX_TRANSPARENT`），真隐藏时 `mark_hidden` 清掉掩码。
     pub(crate) fn hit_alpha(&self, x: i32, y: i32) -> Option<u8> {
         let mask = self.mask.as_ref()?;
-        let alpha = u32::from(mask.alpha_at(x, y)) * u32::from(self.constant_alpha) / 255;
-        Some(alpha as u8)
+        Some(mask.alpha_at(x, y))
     }
 
     fn ensure_shared_target(
@@ -341,7 +340,6 @@ impl LayeredSurface {
             // 读 DIB 前把 GDI 批处理刷到位图，保证掩码采到的是完整的这一帧。
             let _ = GdiFlush();
             self.mask = Some(AlphaMask::capture(dib));
-            self.constant_alpha = constant_alpha;
             #[cfg(test)]
             if test_seams::offscreen() {
                 self.uploaded = true;
@@ -393,8 +391,7 @@ impl LayeredSurface {
         if cached_size != (width, height) {
             return None;
         }
-        // 这一帧像素没变（只是挪位置 / 改整窗透明度），掩码原样留着，只更新整窗透明度。
-        self.constant_alpha = constant_alpha;
+        // 这一帧像素没变（只是挪位置 / 改整窗透明度），掩码原样留着。
         #[cfg(test)]
         {
             if test_seams::offscreen() {

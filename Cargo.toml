@@ -1,0 +1,68 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/vm-utils",
+    "crates/vm-shell",
+    "crates/vm-engines",
+    "crates/vm-core",
+    "crates/vm-audio",
+    "crates/vm-overlay",
+    "crates/vm-panel",
+    "crates/vm-app",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+# ⚠ MSRV 由 ort 顶上去：ort 2.0.0-rc.14+ 要求 rustc ≥ 1.92（rc.13 及更早是 1.88）。
+# 本机默认 stable 是 1.89，构建需要 `cargo +1.99.1`（已装）。
+rust-version = "1.92"
+license = "AGPL-3.0-or-later"
+
+[workspace.dependencies]
+vm-utils = { path = "crates/vm-utils" }
+vm-shell = { path = "crates/vm-shell" }
+vm-engines = { path = "crates/vm-engines" }
+vm-core = { path = "crates/vm-core" }
+vm-audio = { path = "crates/vm-audio" }
+vm-overlay = { path = "crates/vm-overlay" }
+vm-panel = { path = "crates/vm-panel" }
+
+anyhow = "1"
+thiserror = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+tokio = { version = "1", features = ["full"] }
+log = "0.4"
+parking_lot = "0.12"
+
+# Windows 原生
+windows = "0.62"
+windows-sys = "0.60"
+# ⚠ 0.62 把 numerics 拆成了独立 crate：Direct2D 的接口签名直接写死
+# `windows_numerics::Vector2` / `*const Matrix3x2`（`D2D1_ELLIPSE.point`、`AddLine`、
+# `SetTransform` …），而 `windows` **不再 re-export** 它，`Foundation_Numerics`
+# feature 也不提供 —— 用到 D2D 的 crate 必须自己依赖这一行。
+windows-numerics = "0.3"
+
+# 音频 / DSP
+cpal = "0.16"
+rubato = "0.16"
+hound = "3"
+
+# 网络
+reqwest = { version = "0.12", features = ["json", "multipart", "rustls-tls"] }
+
+# ONNX（Silero VAD）
+# ⚠ ort 的 2.x 至今只有预发布版（crates.io 上最新是 2.0.0-rc.15），写 `ort = "2"` 会让
+# 整个 workspace 解析失败 —— 必须显式写出预发布版本号。
+ort = { version = "2.0.0-rc.15", features = ["load-dynamic"] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true
+
+[profile.dev]
+opt-level = 1

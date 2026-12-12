@@ -1,0 +1,25 @@
+# Rust 构建产物
+/target/
+**/*.rs.bk
+
+# 运行时数据（portable：只落在项目目录内，但不进 git）
+# 配置 / 日志 / 录音留存 / WebView 数据都是本机状态，不该进版本库
+/data/
+
+# 发布产物
+/runtime/
+
+# Python 字节码
+__pycache__/
+*.pyc
+
+# 本地实验产物
+*.log
+TestResults/
+
+# IDE 配置
+.idea/
+.vscode/
+
+# say-it 参考克隆（临时，放在仓库外；此处仅防误提交）
+/.sayit-ref/

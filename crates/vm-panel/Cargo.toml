@@ -1,0 +1,31 @@
+[package]
+name = "vm-panel"
+description = "设置面板：Win32 窗口 + WebView2 前端（AGPL：static/ 衍生自 OpenType）"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "AGPL-3.0-or-later"
+
+[dependencies]
+vm-utils.workspace = true
+vm-core.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+parking_lot.workspace = true
+
+# WebView2 的 COM 接口不在 Windows SDK 元数据里（windows crate 没有它们），
+# 所以用按官方 IDL 生成的 webview2-com；它依赖的 windows 版本与工作区一致（0.62）。
+webview2-com = "0.39"
+
+[dependencies.windows]
+workspace = true
+features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_System_Com",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Registry",
+    "Win32_System_Threading",
+    "Win32_UI_HiDpi",
+    "Win32_UI_WindowsAndMessaging",
+]

@@ -60,6 +60,54 @@ fn shown(snaps: &mut Snapshots, dpi: u32) -> Session<'_> {
     s
 }
 
+/// 启动首帧（窗口淡入的起点，整窗透明度还是 0）球心必须可点。
+///
+/// 整窗透明度只决定"看得见多少"，不决定"这一下归谁"：把它乘进命中判定会让刚露脸的
+/// 球整窗被判成透明，用户在球出现的那一下点它会穿透到底下的窗口。
+#[test]
+fn the_orb_is_clickable_on_the_very_first_frame() {
+    use windows::Win32::Foundation::{LPARAM, WPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{SendMessageW, WM_NCHITTEST};
+
+    let mut snaps = Snapshots::new("capsule");
+    let dpi = 96u32;
+    let s = snaps.session(DRIVER, dpi);
+    let scale = f64::from(dpi) / 96.0;
+    let bounds = PxRect::new(
+        ORIGIN.0,
+        ORIGIN.1,
+        (f64::from(orb::WINDOW_W) * scale).round() as i32,
+        (f64::from(orb::WINDOW_H) * scale).round() as i32,
+    );
+    // 与生产 binding::install 的订阅即投递顺序一致。
+    send(&s, Command::SetOrbMode(true));
+    send(&s, Command::SetBounds { bounds, dpi });
+    send(&s, Command::Show);
+    send(
+        &s,
+        Command::SetMode {
+            mode: Mode::Orb,
+            payload: Payload::default(),
+        },
+    );
+
+    // 这一刻窗口淡入还没推进：整窗透明度是 0，屏幕上看不见，但球已经画进缓冲了。
+    let capture = driver::capture(s.hwnd()).expect("启动首帧必须已经上屏");
+    assert_eq!(capture.presented.alpha, 0, "这一帧应当是淡入的起点");
+
+    let center = orb::orb_center();
+    let sx = bounds.x + (center.x * scale as f32).round() as i32;
+    let sy = bounds.y + (center.y * scale as f32).round() as i32;
+    let lparam = (((sy & 0xFFFF) << 16) | (sx & 0xFFFF)) as isize;
+    let hit = unsafe {
+        SendMessageW(s.hwnd(), WM_NCHITTEST, Some(WPARAM(0)), Some(LPARAM(lparam)))
+    };
+    assert_eq!(
+        hit.0, 1,
+        "球心必须命中本窗口（HTCLIENT=1），而不是穿透到底下的窗口"
+    );
+}
+
 fn scenes(snaps: &mut Snapshots, dpi: u32) {
     {
         // 常驻悬浮球形态：窗口 512×260，绝大部分是透明像素。
@@ -161,3 +209,108 @@ fn scenes(snaps: &mut Snapshots, dpi: u32) {
         s.shot("hide-exit-64ms");
     }
 }
+
+/// 启动后很久（淡入早已落定）的**第一次**完整点击序列就必须开始录音。
+///
+/// 序列按系统处理真实鼠标输入的顺序走全：先问"这一下归谁"（`WM_NCHITTEST`）、
+/// 再问"要不要激活"（`WM_MOUSEACTIVATE`）、然后才是鼠标进入、按下、抬起。
+/// 只发 `WM_LBUTTONDOWN` 的探针会跳过前两步，测不到"点击被系统让给底下的窗口"这类
+/// 只有真实路由才会出现的情况；第二次点击在这里也一并跑一遍，确认两条序列没有差别。
+#[test]
+fn the_first_full_click_sequence_after_startup_starts_recording() {
+    use crate::capsule::CapsuleAction;
+    use crate::native_win::capsule::set_action_handler;
+    use std::sync::Mutex;
+    use windows::Win32::Foundation::{LPARAM, WPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SendMessageW, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_NCHITTEST,
+    };
+
+    static ACTIONS: Mutex<Vec<CapsuleAction>> = Mutex::new(Vec::new());
+    assert!(
+        set_action_handler(|action| ACTIONS.lock().unwrap().push(action)),
+        "本 crate 只有这一处注册胶囊动作处理器，重复注册说明有测试抢了先"
+    );
+
+    let mut snaps = Snapshots::new("capsule");
+    let dpi = 96u32;
+    let mut s = snaps.session(DRIVER, dpi);
+    let scale = f64::from(dpi) / 96.0;
+    let bounds = PxRect::new(
+        ORIGIN.0,
+        ORIGIN.1,
+        (f64::from(orb::WINDOW_W) * scale).round() as i32,
+        (f64::from(orb::WINDOW_H) * scale).round() as i32,
+    );
+    // 与生产 binding::install 的订阅即投递顺序一致。
+    send(&s, Command::SetOrbMode(true));
+    send(&s, Command::SetBounds { bounds, dpi });
+    send(&s, Command::Show);
+    send(
+        &s,
+        Command::SetMode {
+            mode: Mode::Orb,
+            payload: Payload::default(),
+        },
+    );
+    // 启动后很久：淡入早已落定，球仍在呼吸要帧。
+    s.advance(5_000);
+
+    let center = orb::orb_center();
+    let cx = (center.x * scale as f32).round() as i32;
+    let cy = (center.y * scale as f32).round() as i32;
+    let client = (((cy & 0xFFFF) << 16) | (cx & 0xFFFF)) as isize;
+    let screen = ((((bounds.y + cy) & 0xFFFF) << 16) | ((bounds.x + cx) & 0xFFFF)) as isize;
+    let corner = ((((bounds.y + 2) & 0xFFFF) << 16) | ((bounds.x + 2) & 0xFFFF)) as isize;
+
+    for round in 1..=2 {
+        // SAFETY: 窗口存在；同线程 SendMessageW 直接进窗口过程。
+        let hit_center =
+            unsafe { SendMessageW(s.hwnd(), WM_NCHITTEST, Some(WPARAM(0)), Some(LPARAM(screen))) }
+                .0;
+        // SAFETY: 同上。
+        let hit_corner =
+            unsafe { SendMessageW(s.hwnd(), WM_NCHITTEST, Some(WPARAM(0)), Some(LPARAM(corner))) }
+                .0;
+        assert_eq!(hit_center, 1, "第 {round} 次：球心必须落在本窗口（HTCLIENT）");
+        assert_eq!(
+            hit_corner, -1,
+            "第 {round} 次：球的透明角必须穿透（HTTRANSPARENT）"
+        );
+        // SAFETY: 同上。
+        let activate = unsafe {
+            SendMessageW(
+                s.hwnd(),
+                WM_MOUSEACTIVATE,
+                Some(WPARAM(0)),
+                Some(LPARAM(WM_LBUTTONDOWN as isize)),
+            )
+        }
+        .0;
+        assert_eq!(
+            activate, 1,
+            "第 {round} 次：MA_ACTIVATE 激活窗口但不丢鼠标消息"
+        );
+        // SAFETY: 同上。
+        unsafe {
+            SendMessageW(s.hwnd(), WM_MOUSEMOVE, Some(WPARAM(0)), Some(LPARAM(client)));
+            SendMessageW(
+                s.hwnd(),
+                WM_LBUTTONDOWN,
+                Some(WPARAM(1)),
+                Some(LPARAM(client)),
+            );
+            SendMessageW(s.hwnd(), WM_LBUTTONUP, Some(WPARAM(0)), Some(LPARAM(client)));
+        }
+    }
+
+    assert_eq!(
+        ACTIONS.lock().unwrap().as_slice(),
+        &[
+            CapsuleAction::StartRecording,
+            CapsuleAction::StartRecording
+        ],
+        "两次完整序列都必须开始录音：第一次点击不能被吃掉"
+    );
+}
+

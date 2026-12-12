@@ -1053,7 +1053,7 @@ fn execute<W: OverlaySpec>(
     hwnd: HWND,
     ops: Ops<Action<W>>,
     now: Instant,
-    cached_layout: Option<(u32, PxRect)>,
+    mut cached_layout: Option<(u32, PxRect)>,
 ) {
     let last_redraw = ops
         .iter()
@@ -1102,6 +1102,10 @@ fn execute<W: OverlaySpec>(
                         );
                     }
                 }
+                // 窗口可能因此落到缩放率不同的屏上：系统在 SetWindowPos 里同步发
+                // WM_DPICHANGED 并更新 cached_dpi，这批命令开头取的那份 dpi 已经是旧的。
+                // 后续 Redraw 必须现取，否则内容按旧 DPI 画进新尺寸的缓冲。
+                cached_layout = None;
             }
             WindowOp::MoveTo { x, y } => {
                 with_state::<W, _>(hwnd, |state| state.surface.invalidate_bounds());
@@ -1116,6 +1120,7 @@ fn execute<W: OverlaySpec>(
                         SWP_NOSIZE | SWP_NOACTIVATE,
                     );
                 }
+                cached_layout = None; // 同 SetBounds：跨屏后 dpi 可能已经变了。
             }
             WindowOp::SetInteractive(interactive) => unsafe {
                 let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
@@ -1174,6 +1179,7 @@ fn execute<W: OverlaySpec>(
                             SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
                         );
                     }
+                    cached_layout = None; // 同 SetBounds：拖过屏的边界后 dpi 已经变了。
                 }
             }
             WindowOp::EndDrag => {

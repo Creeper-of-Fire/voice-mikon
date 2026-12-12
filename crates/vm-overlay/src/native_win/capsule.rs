@@ -107,8 +107,11 @@ pub fn set_orb_mode(enabled: bool) {
 }
 
 /// 宿主把窗口摆到新位置（应用层按 crate::orb 的摆位函数算出的窗口左上角与尺寸）。
-pub fn set_bounds(bounds: PxRect) {
-    host::post::<CapsuleWindow>(Command::SetBounds(bounds));
+///
+/// `dpi` 是换算这组 bounds 用的目标屏有效 DPI —— 模型靠它区分「bounds 已经是新屏尺寸」
+/// 与「bounds 还是旧屏尺寸」，前者不能被系统的跨屏建议矩形再折算一遍。
+pub fn set_bounds(bounds: PxRect, dpi: u32) {
+    host::post::<CapsuleWindow>(Command::SetBounds { bounds, dpi });
 }
 
 pub fn show() {

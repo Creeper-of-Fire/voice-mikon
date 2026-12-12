@@ -403,7 +403,9 @@ impl Shared {
                 });
         let bounds = PxRect::new(position.0, position.1, win_w, win_h);
         self.lock_state().bounds = bounds;
-        capsule::set_bounds(bounds);
+        // 窗口尺寸是按目标屏的缩放算的，基准 DPI 一并交出去：窗口跨屏时系统给的建议矩形
+        // 是拿建窗屏的 DPI 再折算一遍，模型据此知道这组 bounds 已经是新屏尺寸，不该被覆盖。
+        capsule::set_bounds(bounds, info.dpi);
     }
 
     /// 拖完松手：记住球的位置（相对所在工作区的逻辑偏移 + 设备名）。

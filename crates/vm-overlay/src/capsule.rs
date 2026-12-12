@@ -289,8 +289,12 @@ pub enum Command {
     SetTextbarHeld(bool),
     /// 常驻悬浮球模式：关掉就是"按热键才弹胶囊"的老样子。
     SetOrbMode(bool),
-    /// 宿主把窗口摆到了新位置（拖拽后回报）。
-    SetBounds(PxRect),
+    /// 宿主把窗口摆到了新位置。
+    ///
+    /// `dpi` 是**这组 bounds 的换算基准**（目标屏的有效 DPI）：bounds 已经是按它算好的
+    /// 物理尺寸。窗口因此跨屏时，系统给的建议矩形是拿旧 DPI 下的窗口矩形再折算一遍，
+    /// 采纳它窗口会比内容矮一截 —— 见 [`Capsule::window_event`] 的 `DpiChanged` 分支。
+    SetBounds { bounds: PxRect, dpi: u32 },
     Show,
     Hide,
     /// 把键盘焦点给窗口（文字条要选中 / 复制）。
@@ -504,6 +508,8 @@ pub struct Capsule<L> {
     requested_visible: bool,
     dpi: u32,
     bounds: PxRect,
+    /// `bounds` 的换算基准：窗口物理尺寸是按哪块屏的缩放算出来的。
+    bounds_dpi: u32,
     look: Look,
     /// 动画起点：模型构造时刻（球图标的呼吸 / 加载圈的相位基准）。
     born: Instant,
@@ -573,6 +579,7 @@ impl<L> Capsule<L> {
             requested_visible: false,
             dpi,
             bounds: window_bounds(dpi),
+            bounds_dpi: dpi,
             look: *look,
             born: now,
         }
@@ -1233,8 +1240,9 @@ impl<T: TextEngine> OverlayModel<T> for Capsule<T::Layout> {
                 }
                 vec![WindowOp::Redraw]
             }
-            Command::SetBounds(bounds) => {
+            Command::SetBounds { bounds, dpi } => {
                 self.bounds = bounds;
+                self.bounds_dpi = dpi;
                 vec![WindowOp::SetBounds(bounds)]
             }
             Command::Show => {
@@ -1349,13 +1357,24 @@ impl<T: TextEngine> OverlayModel<T> for Capsule<T::Layout> {
             }
             WindowEvent::SystemDragEnded { bounds } => {
                 self.bounds = bounds;
+                // 松手时窗口矩形就是它此刻所在屏的物理尺寸。
+                self.bounds_dpi = self.dpi;
                 vec![WindowOp::Action(CapsuleAction::DragFinished)]
             }
             WindowEvent::DpiChanged { dpi, suggested } => {
                 if dpi != 0 {
                     self.dpi = dpi;
                 }
+                // 系统建议矩形是「窗口在**旧 DPI** 下的物理矩形 × 新旧 DPI 之比」。
+                //
+                // bounds 还是旧 DPI 下的尺寸时（拖球跨屏），它正是把窗口折算到新屏的答案，
+                // 必须采纳；bounds 已经按这个 dpi 算好时（`place_orb` 按目标屏缩放推过来的），
+                // 再折算一遍窗口就比内容矮：球底边居中，下半截落在窗口外被裁掉。
+                if self.bounds_dpi == dpi {
+                    return vec![WindowOp::Redraw];
+                }
                 self.bounds = suggested;
+                self.bounds_dpi = dpi;
                 vec![WindowOp::SetBounds(suggested), WindowOp::Redraw]
             }
             WindowEvent::AreaChanged | WindowEvent::Focus(_) => Vec::new(),
@@ -1940,6 +1959,84 @@ impl<L: Clone> Capsule<L> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `place_orb` 推的窗口矩形**已经是按目标屏的缩放算好的**；窗口因此跨屏时，系统给的
+    /// 建议矩形是拿建窗屏的 DPI 再折算一遍，采纳它窗口就比内容矮 —— 球底边居中，下半截
+    /// 落在窗口外，屏幕上只剩最上面那一小条球冠。
+    ///
+    /// 数字取自实测（1.75 屏 → 1.5 屏）：`place_orb` 给 768×390，系统建议 658×334
+    /// （= 768×390 × 144/168），内容按 144 画时球占 y∈[315,375)，334 的窗口只装得下 19px。
+    #[test]
+    fn bounds_already_scaled_for_the_target_monitor_survive_a_dpi_change() {
+        use crate::testing::{FakeLayout, FakeText};
+        use std::rc::Rc;
+
+        let now = Instant::now();
+        let text = FakeText;
+        let cx = |at: Instant| Cx {
+            now: at,
+            dpi: 168,
+            area: PxRect::default(),
+            text: &text,
+        };
+        let mut model = Capsule::<Rc<FakeLayout>>::new(168, &Look::WINDOWS_LEGACY, now);
+        let bounds = PxRect::new(-588, 1530, 768, 390);
+        OverlayModel::<FakeText>::apply(
+            &mut model,
+            Command::SetBounds { bounds, dpi: 144 },
+            &cx(now),
+        );
+        let suggested = PxRect::new(-588, 1530, 658, 334);
+        let ops = OverlayModel::<FakeText>::window_event(
+            &mut model,
+            WindowEvent::DpiChanged { dpi: 144, suggested },
+            &cx(now),
+        );
+
+        assert_eq!(model.bounds, bounds, "已经是目标屏尺寸的窗口矩形不该被建议矩形覆盖");
+        assert!(
+            !ops.iter().any(|op| matches!(op, WindowOp::SetBounds(_))),
+            "不该再让宿主按建议矩形挪窗口"
+        );
+
+        // 内容一律按 DIP 画再乘 dpi：球的物理下沿必须还在窗口里。
+        let scale = f64::from(model.dpi) / 96.0;
+        let orb_bottom =
+            (f64::from(orb::orb_center().y) * scale + f64::from(orb::ORB_SIZE) / 2.0 * scale).ceil();
+        assert!(
+            orb_bottom <= f64::from(model.bounds.height),
+            "球的下沿 {orb_bottom} 落在 {h} 高的窗口外面",
+            h = model.bounds.height
+        );
+    }
+
+    /// 反过来：窗口尺寸还是**旧屏** DPI 下的物理尺寸时（拖球跨屏），系统建议矩形正是把它
+    /// 折算到新屏的答案，必须采纳 —— 否则内容按新 DPI 画进旧尺寸的窗口，球照样被裁。
+    #[test]
+    fn a_window_moved_to_another_monitor_takes_the_suggested_rect() {
+        use crate::testing::{FakeLayout, FakeText};
+        use std::rc::Rc;
+
+        let now = Instant::now();
+        let text = FakeText;
+        let cx = |at: Instant| Cx {
+            now: at,
+            dpi: 168,
+            area: PxRect::default(),
+            text: &text,
+        };
+        // 建窗在 1.75 屏：896×455，bounds 的换算基准也是 168。
+        let mut model = Capsule::<Rc<FakeLayout>>::new(168, &Look::WINDOWS_LEGACY, now);
+        let suggested = PxRect::new(100, 200, 768, 390);
+        let ops = OverlayModel::<FakeText>::window_event(
+            &mut model,
+            WindowEvent::DpiChanged { dpi: 144, suggested },
+            &cx(now),
+        );
+
+        assert_eq!(model.bounds, suggested, "旧屏尺寸的窗口必须按建议矩形折算到新屏");
+        assert!(ops.contains(&WindowOp::SetBounds(suggested)));
+    }
 
     #[test]
     fn initial_window_size_scales_with_the_window_dpi() {

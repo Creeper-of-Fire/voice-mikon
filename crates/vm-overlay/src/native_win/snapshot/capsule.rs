@@ -55,7 +55,7 @@ fn shown(snaps: &mut Snapshots, dpi: u32) -> Session<'_> {
         (f64::from(orb::WINDOW_W) * scale).round() as i32,
         (f64::from(orb::WINDOW_H) * scale).round() as i32,
     );
-    send(&s, Command::SetBounds(bounds));
+    send(&s, Command::SetBounds { bounds, dpi });
     send(&s, Command::Show);
     s
 }

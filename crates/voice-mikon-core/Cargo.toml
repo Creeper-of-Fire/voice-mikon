@@ -1,0 +1,15 @@
+[package]
+name = "voice-mikon-core"
+description = "业务核心：状态机 / presenter / 配置 / 通知 / 电平（只定义窄接口，不认识具体实现）"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "MIT"
+
+[dependencies]
+voice-mikon-utils.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+parking_lot.workspace = true
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }

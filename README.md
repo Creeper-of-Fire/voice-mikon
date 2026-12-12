@@ -33,36 +33,36 @@ Windows 全局语音输入。按一次全局热键（或点一下悬浮球）开
 ## 目录结构
 
 ```
-crates/vm-utils/     横切：日志 / 运行时路径（叶子 crate，所有 crate 都引用它）
-crates/vm-core/      业务核心：状态机 / presenter / 配置 / 通知 / 电平（只定义窄接口）
-crates/vm-shell/     Win32 原生：热键 / 托盘 / DPI / 显示器 / 剪贴板 / 注入
-crates/vm-engines/   识别：本地（拉 Python 子进程）/ MiniMax 网络 / VAD / DSP
-crates/vm-audio/     录音（WASAPI）/ 设备挑选 / 底噪估计 / 录音留存
-crates/vm-overlay/   原生覆盖层：分层窗口 + Direct2D（AGPL，say-it 衍生）
-crates/vm-panel/     设置面板：WebView2 + 原始 CSS/JS（AGPL，OpenType 衍生）
-crates/vm-app/       装配 + 入口 + --headless 自检（AGPL）
-asr/                共享 ASR（Qwen3-ASR 引擎封装；三条线的共同祖先）
-python/asr_server/   本地推理子进程（named pipe IPC；import asr/，协议见其 README）
-companions/         附属工具（与主程序零 import，独立进程）
-data/               运行时数据：配置 / 日志 / 录音留存（portable，不进 git）
+crates/voice-mikon-utils/     横切：日志 / 运行时路径（叶子 crate，所有 crate 都引用它）
+crates/voice-mikon-core/      业务核心：状态机 / presenter / 配置 / 通知 / 电平（只定义窄接口）
+crates/voice-mikon-shell/     Win32 原生：热键 / 托盘 / DPI / 显示器 / 剪贴板 / 注入
+crates/voice-mikon-engines/   识别：本地（拉 Python 子进程）/ MiniMax 网络 / VAD / DSP
+crates/voice-mikon-audio/     录音（WASAPI）/ 设备挑选 / 底噪估计 / 录音留存
+crates/voice-mikon-overlay/   原生覆盖层：分层窗口 + Direct2D（AGPL，say-it 衍生）
+crates/voice-mikon-panel/     设置面板：WebView2 + 原始 CSS/JS（AGPL，OpenType 衍生）
+crates/voice-mikon-app/       装配 + 入口 + --headless 自检（AGPL）
+asr/                          共享 ASR（Qwen3-ASR 引擎封装；三条线的共同祖先）
+python/asr_server/            本地推理子进程（named pipe IPC；import asr/，协议见其 README）
+companions/                   附属工具（与主程序零 import，独立进程）
+data/                         运行时数据：配置 / 日志 / 录音留存（portable，不进 git）
 ```
 
-依赖方向：`vm-utils` 是叶子；`vm-core → vm-utils`；`vm-shell` / `vm-engines` /
-`vm-audio` / `vm-overlay` / `vm-panel` 各自 → `vm-core + vm-utils`；
-`vm-app` 装配一切。详见 [`AGENTS.md`](AGENTS.md)。
+依赖方向：`voice-mikon-utils` 是叶子；`voice-mikon-core → voice-mikon-utils`；`voice-mikon-shell` / `voice-mikon-engines` /
+`voice-mikon-audio` / `voice-mikon-overlay` / `voice-mikon-panel` 各自 → `voice-mikon-core + voice-mikon-utils`；
+`voice-mikon-app` 装配一切。详见 [`AGENTS.md`](AGENTS.md)。
 
 ## 运行方式
 
 ```powershell
 # GUI
-cargo run -p vm-app
+cargo run -p voice-mikon-app
 
 # 无头自检：装配 core，等引擎就绪后干净退出
-cargo run -p vm-app -- --headless --mock --timeout 60
+cargo run -p voice-mikon-app -- --headless --mock --timeout 60
 
 # 覆盖后端 / 配置文件（一次性覆盖，不写回 config.json）
-cargo run -p vm-app -- --backend minimax
-cargo run -p vm-app -- --config D:\path\to\config.json
+cargo run -p voice-mikon-app -- --backend minimax
+cargo run -p voice-mikon-app -- --config D:\path\to\config.json
 ```
 
 | 参数 | 说明 |
@@ -120,8 +120,8 @@ cargo run -p vm-app -- --config D:\path\to\config.json
 
 按目录划分，边界与理由见 [`NOTICE.md`](NOTICE.md)：
 
-- **自有代码 MIT**：`vm-utils` `vm-core` `vm-shell` `vm-engines` `vm-audio`、
+- **自有代码 MIT**：`voice-mikon-utils` `voice-mikon-core` `voice-mikon-shell` `voice-mikon-engines` `voice-mikon-audio`、
   `asr/`、`python/asr_server/`、`companions/`
-- **AGPL-3.0-or-later**：`vm-overlay`（say-it 衍生）、`vm-panel`（OpenType 衍生）、
-  `vm-app`；**编译产物整体按 AGPL-3.0-or-later 分发**
+- **AGPL-3.0-or-later**：`voice-mikon-overlay`（say-it 衍生）、`voice-mikon-panel`（OpenType 衍生）、
+  `voice-mikon-app`；**编译产物整体按 AGPL-3.0-or-later 分发**
 - **不可商用**：托盘表情图标是 TYPE-MOON 的 IP

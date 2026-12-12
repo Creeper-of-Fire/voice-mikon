@@ -1,0 +1,26 @@
+[package]
+name = "voice-mikon-app"
+description = "装配 + 入口 + --headless 自检"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "AGPL-3.0-or-later"
+
+[[bin]]
+name = "voice-mikon"
+path = "src/main.rs"
+
+[dependencies]
+voice-mikon-utils.workspace = true
+voice-mikon-core.workspace = true
+voice-mikon-shell.workspace = true
+voice-mikon-engines.workspace = true
+voice-mikon-audio.workspace = true
+voice-mikon-overlay.workspace = true
+voice-mikon-panel.workspace = true
+tokio.workspace = true
+parking_lot.workspace = true
+
+[build-dependencies]
+# 把 resources/app.ico 嵌进 exe（见 build.rs）。
+winresource = "0.1"

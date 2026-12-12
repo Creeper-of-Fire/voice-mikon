@@ -1,14 +1,14 @@
 [workspace]
 resolver = "2"
 members = [
-    "crates/vm-utils",
-    "crates/vm-shell",
-    "crates/vm-engines",
-    "crates/vm-core",
-    "crates/vm-audio",
-    "crates/vm-overlay",
-    "crates/vm-panel",
-    "crates/vm-app",
+    "crates/voice-mikon-utils",
+    "crates/voice-mikon-shell",
+    "crates/voice-mikon-engines",
+    "crates/voice-mikon-core",
+    "crates/voice-mikon-audio",
+    "crates/voice-mikon-overlay",
+    "crates/voice-mikon-panel",
+    "crates/voice-mikon-app",
 ]
 
 [workspace.package]
@@ -20,13 +20,13 @@ rust-version = "1.92"
 license = "AGPL-3.0-or-later"
 
 [workspace.dependencies]
-vm-utils = { path = "crates/vm-utils" }
-vm-shell = { path = "crates/vm-shell" }
-vm-engines = { path = "crates/vm-engines" }
-vm-core = { path = "crates/vm-core" }
-vm-audio = { path = "crates/vm-audio" }
-vm-overlay = { path = "crates/vm-overlay" }
-vm-panel = { path = "crates/vm-panel" }
+voice-mikon-utils = { path = "crates/voice-mikon-utils" }
+voice-mikon-shell = { path = "crates/voice-mikon-shell" }
+voice-mikon-engines = { path = "crates/voice-mikon-engines" }
+voice-mikon-core = { path = "crates/voice-mikon-core" }
+voice-mikon-audio = { path = "crates/voice-mikon-audio" }
+voice-mikon-overlay = { path = "crates/voice-mikon-overlay" }
+voice-mikon-panel = { path = "crates/voice-mikon-panel" }
 
 anyhow = "1"
 thiserror = "2"

@@ -19,36 +19,36 @@ portable 约定见上级目录 `../AGENTS.md`。
 ### 依赖方向（单向，不许反向 / 成环）
 
 ```
-vm-utils    ← 叶子，不引用本仓库任何 crate（路径 / 日志）
-vm-core     → vm-utils
-vm-shell    → vm-core + vm-utils
-vm-engines  → vm-core + vm-utils
-vm-audio    → vm-core + vm-utils
-vm-overlay  → vm-core + vm-utils
-vm-panel    → vm-core + vm-utils
-vm-app      → 全部
+voice-mikon-utils     ← 叶子，不引用本仓库任何 crate（路径 / 日志）
+voice-mikon-core      → voice-mikon-utils
+voice-mikon-shell     → voice-mikon-core + voice-mikon-utils
+voice-mikon-engines   → voice-mikon-core + voice-mikon-utils
+voice-mikon-audio     → voice-mikon-core + voice-mikon-utils
+voice-mikon-overlay   → voice-mikon-core + voice-mikon-utils
+voice-mikon-panel     → voice-mikon-core + voice-mikon-utils
+voice-mikon-app       → 全部
 ```
 
-### `vm-core` 不认识任何具体实现（trait 倒置）
+### `voice-mikon-core` 不认识任何具体实现（trait 倒置）
 
 业务核心只定义窄接口（`AsrBackend` / `Recorder` / `LevelSource` / `DrainableRecorder`
-/ `MicProbe` / `Clipboard` / `Injector`），实现由 `vm-shell` / `vm-audio` / `vm-engines`
-注入。**`vm-core` 的 `Cargo.toml` 里只允许有 `vm-utils`。**
+/ `MicProbe` / `Clipboard` / `Injector`），实现由 `voice-mikon-shell` / `voice-mikon-audio` / `voice-mikon-engines`
+注入。**`voice-mikon-core` 的 `Cargo.toml` 里只允许有 `voice-mikon-utils`。**
 
 热键 / 托盘 / 覆盖层窗口 / 面板窗口**不在 trait 里** —— 它们不是业务核心的依赖，
-由装配层 `vm-app` 直接驱动。
+由装配层 `voice-mikon-app` 直接驱动。
 
 ### 每种数据只有一个真相源
 
 | 数据 | 唯一出处 |
 |---|---|
 | 配置 `Config` | 一个 `Arc<Mutex<Config>>`，全仓共用 |
-| 显示 mode 字符串 | `vm-core/src/protocol.rs` |
-| dwell 表（终态停多久） | `vm-core/src/protocol.rs` |
-| 通知 kind | `vm-core/src/controller/kinds.rs` |
-| 通知字段名 | `vm-core/src/notify.rs` 的 `FIELD_*` |
-| 热键字符串解析 | `vm-core/src/hotkey_binding.rs` |
-| 视觉数值 | `vm-overlay/src/look.rs` + `orb.rs`（取自 `capsule.css`） |
+| 显示 mode 字符串 | `voice-mikon-core/src/protocol.rs` |
+| dwell 表（终态停多久） | `voice-mikon-core/src/protocol.rs` |
+| 通知 kind | `voice-mikon-core/src/controller/kinds.rs` |
+| 通知字段名 | `voice-mikon-core/src/notify.rs` 的 `FIELD_*` |
+| 热键字符串解析 | `voice-mikon-core/src/hotkey_binding.rs` |
+| 视觉数值 | `voice-mikon-overlay/src/look.rs` + `orb.rs`（取自 `capsule.css`） |
 
 **新增一个 kind / mode / 配置项时，改那一份，不要在别处硬编码字符串。**
 
@@ -57,7 +57,7 @@ vm-app      → 全部
 - **显示状态的唯一出口是 `VoiceBarPresenter` 的事件**；UI 不许自己判断业务状态。
 - **"何时发生"归 presenter**（dwell 表）；**"如何呈现"归 UI**（动画）。
   UI **不许自己写收回定时器**。
-- 录音 / 识别 / 注入归 `vm-core`；命中区 / 焦点 / 穿透归宿主层；配色 / 尺寸 / 动画时长归前端。
+- 录音 / 识别 / 注入归 `voice-mikon-core`；命中区 / 焦点 / 穿透归宿主层；配色 / 尺寸 / 动画时长归前端。
 - **事件在触发它的那条线程上发出**，消费方自己负责跨线程派发；**不许在事件回调里同步等控制器**。
 - 托盘 / 热键可以直接调 `CoreController` 的**公开方法**（它们是输入源不是展示层），
   但**不许读它的私有状态**。
@@ -133,15 +133,24 @@ clipboard.release_ownership()   ← 归还所有权，内容留住
 - **注释写"为什么这么定"，不写"这里踩过坑"** —— 技术坑 AI 能自己踩，
   注释的价值在于传达从代码推导不出来的意图与约定。
 - **测试只能锁已确认的行为**（实测 / C# 基准 / 明确需求）。锁推理结论的测试比没测试更糟。
+- **标识符一律写全称，不许缩写**（本仓库 8 个 crate 一律是 `voice-mikon-*`）。
+  缩写省下的只是作者敲键盘的那几个字符，代价却是**每个后来者 —— 包括每一次读这段
+  代码的 AI —— 在每个文件里都要在脑子里把它展开一遍**。这份认知成本按「读者数 ×
+  阅读次数」累积，远大于写全称多出来的那几个 token；而写全称几乎不花代价，
+  所以没有任何理由缩写。
+  **对新增标识符同样适用**：新加的 crate / 模块 / 配置项 / 环境变量 / 管道名 /
+  线程名 / 窗口类名 / 文件名，一律写全称。
+  唯一的例外是**约定俗成的领域术语**（`dpi` / `hwnd` / `rms` / `vad` / `asr` / `dsp` /
+  `http`）—— 它们不是本项目自造的缩写，展开反而没人认得。
 
 ## 许可证边界
 
 按目录划分三类授权，边界与理由见 [`NOTICE.md`](NOTICE.md)：
 
-- **MIT**：`vm-utils` `vm-core` `vm-shell` `vm-engines` `vm-audio` `asr/`
+- **MIT**：`voice-mikon-utils` `voice-mikon-core` `voice-mikon-shell` `voice-mikon-engines` `voice-mikon-audio` `asr/`
   `python/asr_server/` `companions/`
-- **AGPL-3.0-or-later**：`vm-overlay`（say-it 衍生）、`vm-panel`（OpenType 衍生）、
-  `vm-app`、编译产物整体
+- **AGPL-3.0-or-later**：`voice-mikon-overlay`（say-it 衍生）、`voice-mikon-panel`（OpenType 衍生）、
+  `voice-mikon-app`、编译产物整体
 - **不可商用**：托盘表情图标是 TYPE-MOON 的 IP
 
 ⚠ **say-it（GPL-3.0）衍生内容只能落在 AGPL 区，不能进 MIT 区**。

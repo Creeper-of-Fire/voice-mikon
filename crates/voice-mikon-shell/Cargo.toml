@@ -1,0 +1,27 @@
+[package]
+name = "voice-mikon-shell"
+description = "窗口层：DPI / 显示器 / 全局热键 / 托盘图标 / 剪贴板 / 注入 + 本仓库全部 Win32 调用"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+# 独立于 workspace 的 AGPL：窗口层只翻译本仓库自有的 C# 代码，不含 say-it / OpenType 的任何内容。
+license = "MIT"
+
+[dependencies]
+voice-mikon-utils.workspace = true
+# 剪贴板 / 注入实现的是 voice-mikon-core 里定义的窄接口（trait 倒置：voice-mikon-core 不认识 Win32）。
+voice-mikon-core.workspace = true
+parking_lot.workspace = true
+thiserror.workspace = true
+windows = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_System_DataExchange",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
+    "Win32_System_Threading",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }

@@ -1,0 +1,27 @@
+[package]
+name = "voice-mikon-engines"
+description = "识别引擎：本地（Python 子进程管道）/ MiniMax 网络 / VAD / DSP"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "MIT"
+
+[dependencies]
+voice-mikon-utils.workspace = true
+voice-mikon-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+parking_lot.workspace = true
+thiserror.workspace = true
+
+# 下面这些 local / hotwords / dsp 用不到，是给同 crate 里 minimax / vad /
+# streaming（另一位 worker 负责）预置的 —— 本 Cargo.toml 归 local 这条线维护，
+# 先写全，免得两边同时改同一个文件撞车。用不到的可删。
+reqwest.workspace = true
+tokio.workspace = true
+rubato.workspace = true
+hound.workspace = true
+
+# Silero VAD 用。⚠ 根 workspace.dependencies 里的 ort 必须写预发布版本号
+# （`"2"` 解析不到 —— 2.x 至今只有 2.0.0-rc.x）。
+ort.workspace = true

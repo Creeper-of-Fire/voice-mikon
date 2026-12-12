@@ -2141,35 +2141,35 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
-name = "vm-app"
+name = "voice-mikon-app"
 version = "0.1.0"
 dependencies = [
  "parking_lot",
  "tokio",
- "vm-audio",
- "vm-core",
- "vm-engines",
- "vm-overlay",
- "vm-panel",
- "vm-shell",
- "vm-utils",
+ "voice-mikon-audio",
+ "voice-mikon-core",
+ "voice-mikon-engines",
+ "voice-mikon-overlay",
+ "voice-mikon-panel",
+ "voice-mikon-shell",
+ "voice-mikon-utils",
  "winresource",
 ]
 
 [[package]]
-name = "vm-audio"
+name = "voice-mikon-audio"
 version = "0.1.0"
 dependencies = [
  "chrono",
  "cpal",
  "hound",
  "parking_lot",
- "vm-core",
- "vm-utils",
+ "voice-mikon-core",
+ "voice-mikon-utils",
 ]
 
 [[package]]
-name = "vm-core"
+name = "voice-mikon-core"
 version = "0.1.0"
 dependencies = [
  "chrono",
@@ -2177,11 +2177,11 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.21",
- "vm-utils",
+ "voice-mikon-utils",
 ]
 
 [[package]]
-name = "vm-engines"
+name = "voice-mikon-engines"
 version = "0.1.0"
 dependencies = [
  "hound",
@@ -2193,47 +2193,47 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.21",
  "tokio",
- "vm-core",
- "vm-utils",
+ "voice-mikon-core",
+ "voice-mikon-utils",
 ]
 
 [[package]]
-name = "vm-overlay"
+name = "voice-mikon-overlay"
 version = "0.1.0"
 dependencies = [
  "image",
  "tokio",
- "vm-core",
+ "voice-mikon-core",
  "windows 0.62.2",
  "windows-numerics",
 ]
 
 [[package]]
-name = "vm-panel"
+name = "voice-mikon-panel"
 version = "0.1.0"
 dependencies = [
  "parking_lot",
  "serde_json",
  "thiserror 2.0.21",
- "vm-core",
- "vm-utils",
+ "voice-mikon-core",
+ "voice-mikon-utils",
  "webview2-com",
  "windows 0.62.2",
 ]
 
 [[package]]
-name = "vm-shell"
+name = "voice-mikon-shell"
 version = "0.1.0"
 dependencies = [
  "parking_lot",
  "thiserror 2.0.21",
- "vm-core",
- "vm-utils",
+ "voice-mikon-core",
+ "voice-mikon-utils",
  "windows 0.62.2",
 ]
 
 [[package]]
-name = "vm-utils"
+name = "voice-mikon-utils"
 version = "0.1.0"
 dependencies = [
  "chrono",

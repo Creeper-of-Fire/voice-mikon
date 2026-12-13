@@ -5,6 +5,7 @@
 //! ```text
 //! POST https://api.minimax.cn/v1/speech_to_text
 //! Authorization: Bearer $MINIMAX_API_KEY
+//! language: <BCP-47 标签，可选；不传或传空 = 混合语言识别>
 //! multipart/form-data:
 //!     model=asr-1.0
 //!     file=<WAV bytes>
@@ -37,7 +38,7 @@ use std::time::{Duration, Instant};
 use voice_mikon_core::traits::{AsrBackend, AsrError, TranscribeRequest};
 use voice_mikon_utils::{get_logger, Paths};
 
-use crate::dsp::{encode_wav, resample, to_float32};
+use crate::dsp::{encode_wav, normalize_level, resample, to_float32, GainLimit};
 
 /// API Key 的环境变量名（临时覆盖/测试用；日常持久存储在 `data/.env`）。
 pub const API_KEY_ENV: &str = "MINIMAX_API_KEY";
@@ -80,6 +81,18 @@ const UPLOAD_FILE_NAME: &str = "audio.wav";
 
 /// 上传文件的 MIME（与文件名配套，同样被 `build_form` 与日志共用）。
 const UPLOAD_MIME: &str = "audio/wav";
+
+/// 语种请求头的名字（官方要求放在 header，不是表单字段）。
+const LANGUAGE_HEADER_NAME: &str = "language";
+
+/// 官方支持的语种标签（BCP-47）。
+///
+/// 与文档列出的 20 个值一一对应：
+/// <https://platform.minimax.cn/docs/api-reference/speech-to-text>
+const SUPPORTED_LANGUAGES: [&str; 20] = [
+    "zh", "yue", "en", "ja", "ko", "th", "vi", "id", "ms", "fil", "ar", "tr", "fr",
+    "de", "es", "it", "pt", "pl", "ru", "uk",
+];
 
 /// 响应原文写进日志时保留的字符数上限。
 ///
@@ -126,6 +139,8 @@ enum Job {
 struct PostJob {
     url: String,
     authorization: String,
+    /// 语种请求头的值；`None` = 不发这个头（混合语言识别）。
+    language: Option<String>,
     fields: Vec<(String, String)>,
     file_name: String,
     file_bytes: Vec<u8>,
@@ -360,7 +375,9 @@ impl AsrBackend for MinimaxBackend {
         };
 
         let wav = to_float32(&req.samples);
-        let wav16 = resample(&wav, src_rate, TARGET_RATE)?;
+        let mut wav16 = resample(&wav, src_rate, TARGET_RATE)?;
+        // 整段电平归一化：只改幅度，不动时长、不删样本（见 `normalize_level`）。
+        let level = normalize_level(&mut wav16);
         let payload = encode_wav(&wav16, TARGET_RATE);
         let duration_seconds = req.samples.len() as f64 / src_rate as f64;
         check_limits(duration_seconds, payload.len())?;
@@ -377,24 +394,49 @@ impl AsrBackend for MinimaxBackend {
             return Err(AsrError::Fatal("MiniMax 后端尚未加载".to_string()));
         };
 
+        let language_header = match select_language_header(req.language.as_deref()) {
+            Ok(header) => header,
+            Err(tag) => {
+                get_logger("asr.net").warning(format!(
+                    "配置的语种 {tag} 不在 MiniMax 支持列表里，本次不传 language 请求头（退回混合语言识别）"
+                ));
+                None
+            }
+        };
+
         let url = format!("{}/v1/speech_to_text", self.base_url);
         let fields = vec![
             ("model".to_string(), self.model.clone()),
             ("response_format".to_string(), "json".to_string()),
             ("stream".to_string(), "false".to_string()),
         ];
+        // 电平跟着请求一起进日志：空结果时得能一眼看出"发过去的电平够不够"。
+        let level_summary = match level {
+            Some(report) => format!(
+                "上传电平=原始 RMS {:.1}/峰值 {:.1} dBFS 增益 {:+.1}dB → RMS {:.1}/峰值 {:.1} dBFS 限制={}",
+                report.original_rms,
+                report.original_peak,
+                report.applied_gain,
+                report.final_rms,
+                report.final_peak,
+                describe_gain_limit(report.limit),
+            ),
+            None => "上传电平=未归一化(空音频或全静音)".to_string(),
+        };
         // 请求侧只拼一次：不管请求有没有回来，日志里都带着同一份"发出去的是什么"。
         let request_summary = format!(
-            "调用方线程={} 音频={duration_seconds:.2}s 采样率={src_rate}Hz(上传 {TARGET_RATE}Hz) WAV={} 字节 url={url} multipart字段=[{}]",
+            "调用方线程={} 音频={duration_seconds:.2}s 采样率={src_rate}Hz(上传 {TARGET_RATE}Hz) WAV={} 字节 url={url} multipart字段=[{}] {level_summary} {}",
             caller_thread_name(),
             payload.len(),
             describe_multipart_fields(&fields),
+            describe_language(language_header.as_deref()),
         );
 
         let (reply, answer) = mpsc::channel();
         let job = Job::Post(PostJob {
             url,
             authorization,
+            language: language_header,
             fields,
             // 文件名给个正经的：有的服务端会拿扩展名判格式。
             file_name: UPLOAD_FILE_NAME.to_string(),
@@ -586,6 +628,40 @@ fn caller_thread_name() -> String {
         .to_string()
 }
 
+/// 校验配置的语种标签能不能原样发给 MiniMax。
+///
+/// `Ok(None)` = 不发头（未配置 / 空串 → 混合语言识别）；
+/// `Err(tag)` = 配了官方没列出的标签，调用方负责记 warning 并退回不发头。
+///
+/// **只接受官方列出的精确写法**（全小写）：把 `ZH` 悄悄转成 `zh` 会掩盖配置写错，
+/// 不如让用户看见一条 warning。
+fn select_language_header(configured: Option<&str>) -> Result<Option<String>, String> {
+    let Some(tag) = configured.map(str::trim).filter(|tag| !tag.is_empty()) else {
+        return Ok(None);
+    };
+    if SUPPORTED_LANGUAGES.contains(&tag) {
+        return Ok(Some(tag.to_string()));
+    }
+    Err(tag.to_string())
+}
+
+/// 日志里写语种请求头（不传就是混合语言识别）。
+fn describe_language(language: Option<&str>) -> String {
+    match language {
+        Some(tag) => format!("language={tag}"),
+        None => "language=未传(混合语言识别)".to_string(),
+    }
+}
+
+/// 日志里写"增益被哪个约束压住了"（没被压住就写"无"）。
+fn describe_gain_limit(limit: GainLimit) -> &'static str {
+    match limit {
+        GainLimit::None => "无",
+        GainLimit::PeakCeiling => "峰值上限",
+        GainLimit::GainCap => "增益上限",
+    }
+}
+
 /// 实际发出的 multipart 字段（文本字段记 `名字=值`，文件字段只记文件名与 MIME）。
 fn describe_multipart_fields(fields: &[(String, String)]) -> String {
     let mut parts: Vec<String> = fields
@@ -708,12 +784,14 @@ async fn post_with_retry(client: &reqwest::Client, job: &PostJob) -> Transport {
     let mut attempt = 0usize;
 
     loop {
-        let response = client
+        let mut request = client
             .post(&job.url)
             .header(reqwest::header::AUTHORIZATION, job.authorization.as_str())
-            .multipart(build_form(job))
-            .send()
-            .await;
+            .multipart(build_form(job));
+        if let Some(language) = job.language.as_deref() {
+            request = request.header(LANGUAGE_HEADER_NAME, language);
+        }
+        let response = request.send().await;
 
         let (status, body) = match response {
             Ok(response) => {
@@ -981,5 +1059,40 @@ mod tests {
         let backend = MinimaxBackend::new("asr-1.0", "https://api.minimax.io/");
         assert_eq!(backend.base_url, "https://api.minimax.io");
         assert_eq!(backend.model_id(), "asr-1.0");
+    }
+
+    #[test]
+    fn 支持列表与官方文档的二十个标签一致() {
+        assert_eq!(SUPPORTED_LANGUAGES.len(), 20);
+        assert_eq!(SUPPORTED_LANGUAGES.iter().filter(|tag| tag.is_empty()).count(), 0);
+    }
+
+    #[test]
+    fn 官方支持的语种标签原样发出() {
+        for tag in SUPPORTED_LANGUAGES {
+            assert_eq!(select_language_header(Some(tag)), Ok(Some(tag.to_string())));
+        }
+    }
+
+    #[test]
+    fn 未配置语种时不发头() {
+        assert_eq!(select_language_header(None), Ok(None));
+    }
+
+    #[test]
+    fn 空串与纯空白当作未配置() {
+        assert_eq!(select_language_header(Some("")), Ok(None));
+        assert_eq!(select_language_header(Some("   ")), Ok(None));
+    }
+
+    #[test]
+    fn 不支持的标签被拒绝而不是悄悄改写() {
+        assert_eq!(select_language_header(Some("klingon")), Err("klingon".to_string()));
+        assert_eq!(select_language_header(Some("ZH")), Err("ZH".to_string()));
+    }
+
+    #[test]
+    fn 标签前后空白被去掉() {
+        assert_eq!(select_language_header(Some(" zh ")), Ok(Some("zh".to_string())));
     }
 }

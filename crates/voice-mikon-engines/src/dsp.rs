@@ -242,6 +242,138 @@ fn gcd(mut a: u64, mut b: u64) -> u64 {
     a
 }
 
+/// 上传前电平归一化的目标下限（整段 RMS，dBFS）。
+///
+/// 低于这个量级，服务端会整段返回空 text：实测一段 26 秒录音在 RMS -50.2 dBFS 时
+/// 返回 `text=""` 且 `n_speakers=0`，同一段音频加 6 dB 就完整识别。下限比那个已验证
+/// 能出字的位置再高 4 dB，留出余量。
+pub const UPLOAD_RMS_FLOOR_DBFS: f64 = -40.0;
+
+/// 上传前电平归一化的目标上限（整段 RMS，dBFS）。
+///
+/// 增益不是越大越好：实测把同一段录音推到 RMS -26 dBFS 时，结尾的词从"混淆"变成
+/// "出错"；推到 -14 dBFS（已经削波）直接少字。上限比质量开始下降的位置低 6 dB。
+pub const UPLOAD_RMS_CEILING_DBFS: f64 = -32.0;
+
+/// 增益后的峰值上限（dBFS）。
+///
+/// 留 1 dB 余量，**不允许削波** —— 削波是失真，宁可少加一点增益。
+pub const UPLOAD_PEAK_CEILING_DBFS: f64 = -1.0;
+
+/// 单次归一化允许的最大增益绝对值（dB）。
+///
+/// 挡住"整段几乎只有底噪"的输入：把 -70 dBFS 的底噪硬拉到目标下限，只会让模型
+/// 把噪声听成文字。
+pub const UPLOAD_MAX_GAIN_DB: f64 = 24.0;
+
+/// 增益被哪个约束压住（没被压住就是正好把 RMS 送到目标区间边界）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GainLimit {
+    /// 没被压住。
+    None,
+    /// 峰值会超过上限，增益被压低 —— 此时 RMS 可能仍然低于目标下限。
+    PeakCeiling,
+    /// 增益绝对值超过上限，被截到上限。
+    GainCap,
+}
+
+/// 一次电平归一化的前后对比（全部是 dBFS，RMS 指整段均方根）。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LevelNormalization {
+    pub original_rms: f64,
+    pub original_peak: f64,
+    pub applied_gain: f64,
+    pub final_rms: f64,
+    pub final_peak: f64,
+    pub limit: GainLimit,
+}
+
+/// 把整段电平归一化到目标区间（就地修改）。
+///
+/// **只改幅度，不改时长、不删样本。** 裁静音会破坏"最终结果来自整段识别"这个契约，
+/// 判定误一次就丢字，所以这里一个样本都不动。
+///
+/// 返回 `None` 表示没有可处理的内容（空音频或全静音）。
+pub fn normalize_level(audio: &mut [f32]) -> Option<LevelNormalization> {
+    if audio.is_empty() {
+        return None;
+    }
+
+    let original_rms = root_mean_square(audio);
+    let original_peak = peak_amplitude(audio);
+    if original_rms <= 0.0 {
+        // 全是数字零：放大也还是零，不做处理。
+        return None;
+    }
+
+    let original_rms_dbfs = amplitude_to_dbfs(original_rms);
+    let original_peak_dbfs = amplitude_to_dbfs(original_peak);
+
+    let target_rms_dbfs =
+        original_rms_dbfs.clamp(UPLOAD_RMS_FLOOR_DBFS, UPLOAD_RMS_CEILING_DBFS);
+    let mut gain_dbfs = target_rms_dbfs - original_rms_dbfs;
+    let mut limit = GainLimit::None;
+
+    if gain_dbfs.abs() > UPLOAD_MAX_GAIN_DB {
+        gain_dbfs = gain_dbfs.signum() * UPLOAD_MAX_GAIN_DB;
+        limit = GainLimit::GainCap;
+    }
+
+    if original_peak_dbfs + gain_dbfs > UPLOAD_PEAK_CEILING_DBFS {
+        gain_dbfs = UPLOAD_PEAK_CEILING_DBFS - original_peak_dbfs;
+        limit = GainLimit::PeakCeiling;
+    }
+
+    let gain = dbfs_to_amplitude(gain_dbfs) as f32;
+    for sample in audio.iter_mut() {
+        *sample *= gain;
+    }
+
+    Some(LevelNormalization {
+        original_rms: original_rms_dbfs,
+        original_peak: original_peak_dbfs,
+        applied_gain: gain_dbfs,
+        final_rms: amplitude_to_dbfs(root_mean_square(audio)),
+        final_peak: amplitude_to_dbfs(peak_amplitude(audio)),
+        limit,
+    })
+}
+
+fn root_mean_square(audio: &[f32]) -> f64 {
+    if audio.is_empty() {
+        return 0.0;
+    }
+    let sum: f64 = audio
+        .iter()
+        .map(|value| {
+            let value = *value as f64;
+            value * value
+        })
+        .sum();
+    (sum / audio.len() as f64).sqrt()
+}
+
+fn peak_amplitude(audio: &[f32]) -> f64 {
+    audio
+        .iter()
+        .fold(0.0f64, |accumulated, value| {
+            accumulated.max((*value as f64).abs())
+        })
+}
+
+/// 线性幅度 → dBFS（全刻度正弦 = 0 dBFS）。静音记成 -120，免得日志里出现负无穷。
+fn amplitude_to_dbfs(amplitude: f64) -> f64 {
+    if amplitude <= 0.0 {
+        -120.0
+    } else {
+        20.0 * amplitude.log10()
+    }
+}
+
+fn dbfs_to_amplitude(dbfs: f64) -> f64 {
+    10f64.powf(dbfs / 20.0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -287,5 +419,84 @@ mod tests {
         assert_eq!(bytes.len(), 44 + 4);
         assert_eq!(i16::from_le_bytes([bytes[44], bytes[45]]), 32767);
         assert_eq!(i16::from_le_bytes([bytes[46], bytes[47]]), -32767);
+    }
+
+    /// 100 个样本一个周期的正弦波：RMS = 幅度 / √2，峰均比恒为 3 dB。
+    fn sine(amplitude: f32, len: usize) -> Vec<f32> {
+        (0..len)
+            .map(|index| {
+                amplitude * (2.0 * std::f32::consts::PI * index as f32 / 100.0).sin()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn 电平已在目标区间内时不动() {
+        // 幅度 0.02 → RMS -37.0 dBFS，落在 [-40, -32] 之间。
+        let mut audio = sine(0.02, 10_000);
+        let before = audio.clone();
+        let report = normalize_level(&mut audio).expect("应有报告");
+        assert_eq!(report.applied_gain, 0.0);
+        assert_eq!(report.limit, GainLimit::None);
+        assert_eq!(audio, before);
+    }
+
+    #[test]
+    fn 低电平被提升到目标下限() {
+        // 幅度 0.001 → RMS -63.0 dBFS。
+        let mut audio = sine(0.001, 10_000);
+        let report = normalize_level(&mut audio).expect("应有报告");
+        assert_eq!(report.limit, GainLimit::None);
+        assert!((report.final_rms - UPLOAD_RMS_FLOOR_DBFS).abs() < 0.1, "{report:?}");
+    }
+
+    #[test]
+    fn 高电平被削弱到目标上限() {
+        // 幅度 0.5 → RMS -9.0 dBFS。
+        let mut audio = sine(0.5, 10_000);
+        let report = normalize_level(&mut audio).expect("应有报告");
+        assert_eq!(report.limit, GainLimit::None);
+        assert!((report.final_rms - UPLOAD_RMS_CEILING_DBFS).abs() < 0.1, "{report:?}");
+    }
+
+    #[test]
+    fn 峰值超限时压低增益而不是削波() {
+        // 低 RMS + 一个尖峰：按 RMS 要 +23 dB，但峰值会冲到 +17 dBFS。
+        let mut audio = sine(0.001, 10_000);
+        audio[5_000] = 0.5;
+        let report = normalize_level(&mut audio).expect("应有报告");
+        assert_eq!(report.limit, GainLimit::PeakCeiling);
+        assert!(report.final_peak <= UPLOAD_PEAK_CEILING_DBFS + 1e-6, "{report:?}");
+    }
+
+    #[test]
+    fn 增益绝对值不超过上限() {
+        // RMS 约 -103 dBFS：到下限要 +63 dB，被截到 +24 dB。
+        let mut audio = sine(1e-5, 10_000);
+        let report = normalize_level(&mut audio).expect("应有报告");
+        assert_eq!(report.limit, GainLimit::GainCap);
+        assert!((report.applied_gain - UPLOAD_MAX_GAIN_DB).abs() < 1e-9);
+    }
+
+    #[test]
+    fn 归一化不改动样本数() {
+        // 静音段也原样留着 —— 裁静音会破坏"整段识别"的契约。
+        let mut audio = sine(0.001, 10_000);
+        audio.extend(std::iter::repeat(0.0f32).take(5_000));
+        let original_len = audio.len();
+        normalize_level(&mut audio);
+        assert_eq!(audio.len(), original_len);
+    }
+
+    #[test]
+    fn 全静音不做处理() {
+        let mut audio = vec![0.0f32; 1_000];
+        assert!(normalize_level(&mut audio).is_none());
+    }
+
+    #[test]
+    fn 空音频不做处理() {
+        let mut audio: Vec<f32> = Vec::new();
+        assert!(normalize_level(&mut audio).is_none());
     }
 }

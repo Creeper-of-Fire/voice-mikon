@@ -179,6 +179,26 @@ pub const VAD_MODES: [&str; 2] = ["silero", "energy"];
 /// 而 `vad_fallback` 通知的契约是"同一原因只通知一次"，不去重的话每轮录音都会弹一条。
 static NOTIFIED_REASONS: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
 
+/// 降级日志的去重状态（进程级）。
+///
+/// 判定器是"每轮现造"的（见 [`NOTIFIED_REASONS`] 的说明），所以同一个降级原因会**每轮**
+/// 出现一次。逐轮刷同一条 WARNING 会把别的真问题淹掉，而"每轮都在降级"这件事本身
+/// 只需要在**首次**和**状态变化**时说清楚。
+#[derive(Default)]
+struct FallbackLogState {
+    /// 上一轮降级的原因标识；`None` = 上一轮没有降级。
+    reason: Option<String>,
+    /// 同一个原因已经连续出现了多少轮。
+    rounds: u64,
+}
+
+/// 降级日志的去重状态（进程级）。
+static FALLBACK_LOG_STATE: OnceLock<Mutex<FallbackLogState>> = OnceLock::new();
+
+/// 降级后实际生效的判定方式（写进日志，让人一眼看出系统在用什么）。
+const ENERGY_FALLBACK_EFFECTIVE: &str =
+    "预览断句已降级为能量判定(EnergyVadDetector: 底噪估计 + 滞回双门, 20ms 帧)";
+
 /// 造一颗判定器（带降级）。
 ///
 /// 翻译自 `VadFactory.Make`。
@@ -191,7 +211,8 @@ static NOTIFIED_REASONS: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
 /// 降级永远不失败：判定层挂了不该让整个录音流程起不来。
 ///
 /// `on_fallback` 收 `(reason, message)`；同一个 `reason` 只会回调一次
-/// （见 [`NOTIFIED_REASONS`]）。
+/// （见 [`NOTIFIED_REASONS`]）。日志只在首次降级、原因变化、恢复正常时写
+/// WARNING / INFO，同一原因反复出现降到 DEBUG（见 [`record_fallback`]）。
 pub fn make_detector(
     vad_kind: &str,
     sample_rate: u32,
@@ -206,24 +227,33 @@ pub fn make_detector(
     }
 
     if !VAD_MODES.contains(&kind.as_str()) {
+        let detail = format!("preview_vad 取值 '{kind}' 不认识");
+        record_fallback("invalid_config", "preview_vad 配置无效", &detail, sample_rate);
         notify_fallback_once(
             "invalid_config",
-            &format!("preview_vad 取值 '{kind}' 不认识，预览断句已降级为能量判定"),
+            &format!("{detail}，预览断句已降级为能量判定"),
             on_fallback,
         );
         return Box::new(EnergyVadDetector::new(sample_rate, noise_floor, FRAME_MS));
     }
 
     match SileroVadDetector::new(sample_rate, None) {
-        Ok(detector) => Box::new(detector),
+        Ok(detector) => {
+            record_healthy();
+            Box::new(detector)
+        }
         Err(unavailable) => {
+            record_fallback(
+                unavailable.reason,
+                "Silero 不可用",
+                &unavailable.message,
+                sample_rate,
+            );
             let message = format!(
                 "Silero VAD 不可用({})，预览断句已降级为能量判定",
                 unavailable.message
             );
-            // 日志每轮都留一条（真机排查要能看出"这一轮是不是降级了"），
-            // 通知只发一次。
-            get_logger("asr.vad").warning(format!("Silero 不可用: {}", unavailable.message));
+            // 通知只发一次；日志的首次 / 变化 / 恢复由 `record_fallback` 与 `record_healthy` 管。
             notify_fallback_once(unavailable.reason, &message, on_fallback);
             Box::new(EnergyVadDetector::new(sample_rate, noise_floor, FRAME_MS))
         }
@@ -246,6 +276,57 @@ fn notify_fallback_once(reason: &str, message: &str, on_fallback: Option<&dyn Fn
     }
 }
 
+/// 记一次降级。
+///
+/// **首次**降级与**原因变化**时写 WARNING（带"当前实际生效的是什么"和排查出路）；
+/// 同一原因反复出现时降到 DEBUG —— 降级始终留在日志里，只是不刷屏。
+///
+/// `subject` 是这条降级的由头（`Silero 不可用` / `preview_vad 配置无效`），`detail` 是
+/// 具体原因原文（里面可能带着用户能照着做的出路，原样保留）。
+fn record_fallback(reason: &str, subject: &str, detail: &str, sample_rate: u32) {
+    let state = FALLBACK_LOG_STATE.get_or_init(|| Mutex::new(FallbackLogState::default()));
+    let mut guard = state.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let log = get_logger("asr.vad");
+
+    if guard.reason.as_deref() == Some(reason) {
+        guard.rounds += 1;
+        log.debug(format!(
+            "{subject}: {detail} | 原因标识={reason} 采样率={sample_rate}Hz | 当前实际生效: {ENERGY_FALLBACK_EFFECTIVE} | 同一原因连续第 {} 轮(状态没变,不再重复 WARNING)",
+            guard.rounds
+        ));
+        return;
+    }
+
+    let transition = match guard.reason.as_deref() {
+        Some(previous) => format!("降级原因变化(此前 {previous} 连续 {} 轮)", guard.rounds),
+        None => "首次降级".to_string(),
+    };
+    guard.reason = Some(reason.to_string());
+    guard.rounds = 1;
+
+    log.warning(format!(
+        "{subject}: {detail} | 原因标识={reason} 采样率={sample_rate}Hz | 当前实际生效: {ENERGY_FALLBACK_EFFECTIVE} | {transition};判定器每轮现造,每轮录音都会重新尝试加载,同一原因只在首次与变化时记 WARNING"
+    ));
+}
+
+/// 记一次"判定器正常"。
+///
+/// 只有**从降级恢复**时才写一行：正常状态不该每轮刷日志。
+fn record_healthy() {
+    let state = FALLBACK_LOG_STATE.get_or_init(|| Mutex::new(FallbackLogState::default()));
+    let mut guard = state.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+
+    let Some(previous) = guard.reason.take() else {
+        return;
+    };
+    let rounds = guard.rounds;
+    guard.rounds = 0;
+
+    get_logger("asr.vad").info(format!(
+        "预览断句已恢复: Silero 神经网络判定可用(此前因 {previous} 降级连续 {rounds} 轮)"
+    ));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -264,6 +345,19 @@ mod tests {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .clear();
+    }
+
+    fn fallback_log_state() -> (Option<String>, u64) {
+        let state = FALLBACK_LOG_STATE.get_or_init(|| Mutex::new(FallbackLogState::default()));
+        let guard = state.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        (guard.reason.clone(), guard.rounds)
+    }
+
+    fn clear_fallback_log_state() {
+        let state = FALLBACK_LOG_STATE.get_or_init(|| Mutex::new(FallbackLogState::default()));
+        let mut guard = state.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.reason = None;
+        guard.rounds = 0;
     }
 
     #[test]
@@ -306,6 +400,50 @@ mod tests {
         }
         // 三轮录音、同一原因 —— 只该通知一次。
         assert_eq!(count.get(), 1);
+    }
+
+    #[test]
+    fn 同一降级原因连续多轮_只累计轮数() {
+        let _guard = notify_guard();
+        clear_notified();
+        clear_fallback_log_state();
+
+        // 44100 不受支持：判定器在碰 ONNX Runtime 之前就降级，任何机器上结果都一样。
+        let _first = make_detector("silero", 44100, None, None);
+        assert_eq!(
+            fallback_log_state(),
+            (Some("unsupported_sample_rate".to_string()), 1)
+        );
+
+        let _second = make_detector("silero", 44100, None, None);
+        assert_eq!(
+            fallback_log_state(),
+            (Some("unsupported_sample_rate".to_string()), 2)
+        );
+    }
+
+    #[test]
+    fn 降级原因变化_轮数重新起算() {
+        let _guard = notify_guard();
+        clear_notified();
+        clear_fallback_log_state();
+
+        let _first = make_detector("silero", 44100, None, None);
+        let _second = make_detector("whisper", 16000, None, None);
+
+        assert_eq!(fallback_log_state(), (Some("invalid_config".to_string()), 1));
+    }
+
+    #[test]
+    fn 从降级恢复_状态清零() {
+        let _guard = notify_guard();
+        clear_notified();
+        clear_fallback_log_state();
+
+        let _degraded = make_detector("silero", 44100, None, None);
+        record_healthy();
+
+        assert_eq!(fallback_log_state(), (None, 0));
     }
 
     #[test]

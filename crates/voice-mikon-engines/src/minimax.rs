@@ -69,6 +69,27 @@ pub const RETRY_DELAYS: [f64; 2] = [0.5, 1.5];
 /// 单次请求超时（秒）的默认值。给得比最长的音频还长一点，免得慢网络被误杀。
 pub const DEFAULT_TIMEOUT: f64 = 60.0;
 
+/// 上传音频在 multipart 表单里的字段名。
+///
+/// `build_form` 与请求日志共用这一个常量：日志里写的字段名必须就是实际发出去的那个，
+/// 两处各写各的迟早对不上。
+const FILE_FIELD_NAME: &str = "file";
+
+/// 上传文件名（有的服务端会拿扩展名判格式）。
+const UPLOAD_FILE_NAME: &str = "audio.wav";
+
+/// 上传文件的 MIME（与文件名配套，同样被 `build_form` 与日志共用）。
+const UPLOAD_MIME: &str = "audio/wav";
+
+/// 响应原文写进日志时保留的字符数上限。
+///
+/// 2 KB 足够看清错误信封 / 限流说明 / 空 text 这些关键结构，又不会让一次异常响应
+/// 把日志文件顶大。
+const LOG_BODY_MAX_CHARS: usize = 2048;
+
+/// 日志里替掉密钥的占位串。
+const REDACTED_SECRET_MARK: &str = "[已隐去密钥]";
+
 /// MiniMax 网络后端。
 pub struct MinimaxBackend {
     model: String,
@@ -318,6 +339,12 @@ impl AsrBackend for MinimaxBackend {
     fn transcribe(&self, req: &TranscribeRequest) -> Result<String, AsrError> {
         if req.samples.is_empty() {
             // 空音频直接返回空串（与 C# 版同序：早于"尚未加载"的检查）。
+            //
+            // 这条路会产出"空结果"却一个请求都没发 —— 不记的话，日志里空结果的原因
+            // 就只能靠猜（是没发请求，还是 API 回了空）。
+            get_logger("asr.net").warning(
+                "MiniMax 收到空音频(0 样本),未发请求,直接返回空文本 text=\"\"",
+            );
             return Ok(String::new());
         }
 
@@ -335,66 +362,116 @@ impl AsrBackend for MinimaxBackend {
         let wav = to_float32(&req.samples);
         let wav16 = resample(&wav, src_rate, TARGET_RATE)?;
         let payload = encode_wav(&wav16, TARGET_RATE);
-        check_limits(req.samples.len() as f64 / src_rate as f64, payload.len())?;
+        let duration_seconds = req.samples.len() as f64 / src_rate as f64;
+        check_limits(duration_seconds, payload.len())?;
 
         // ⚠ `req.context` 一律**不注入**：MiniMax 没有 context biasing 入口
         // （见 `build_context`）。词表在这一路是死路，别哪天顺手把它塞进表单。
-        let (jobs, authorization) = {
+        let (jobs, key, authorization) = {
             let state = self.lock_state();
             let jobs = state.session.as_ref().map(|session| session.jobs.clone());
             let key = state.api_key.clone().unwrap_or_default();
-            (jobs, format!("Bearer {key}"))
+            (jobs, key.clone(), format!("Bearer {key}"))
         };
         let Some(jobs) = jobs else {
             return Err(AsrError::Fatal("MiniMax 后端尚未加载".to_string()));
         };
 
+        let url = format!("{}/v1/speech_to_text", self.base_url);
+        let fields = vec![
+            ("model".to_string(), self.model.clone()),
+            ("response_format".to_string(), "json".to_string()),
+            ("stream".to_string(), "false".to_string()),
+        ];
+        // 请求侧只拼一次：不管请求有没有回来，日志里都带着同一份"发出去的是什么"。
+        let request_summary = format!(
+            "调用方线程={} 音频={duration_seconds:.2}s 采样率={src_rate}Hz(上传 {TARGET_RATE}Hz) WAV={} 字节 url={url} multipart字段=[{}]",
+            caller_thread_name(),
+            payload.len(),
+            describe_multipart_fields(&fields),
+        );
+
         let (reply, answer) = mpsc::channel();
         let job = Job::Post(PostJob {
-            url: format!("{}/v1/speech_to_text", self.base_url),
+            url,
             authorization,
-            fields: vec![
-                ("model".to_string(), self.model.clone()),
-                ("response_format".to_string(), "json".to_string()),
-                ("stream".to_string(), "false".to_string()),
-            ],
+            fields,
             // 文件名给个正经的：有的服务端会拿扩展名判格式。
-            file_name: "audio.wav".to_string(),
+            file_name: UPLOAD_FILE_NAME.to_string(),
             file_bytes: payload,
             reply,
         });
 
-        jobs.send(job)
-            .map_err(|_| AsrError::Request("MiniMax HTTP 会话已关闭".to_string()))?;
-        let transport = answer
-            .recv()
-            .map_err(|_| AsrError::Request("MiniMax HTTP 会话异常结束".to_string()))?;
+        let log = get_logger("asr.net");
+        if jobs.send(job).is_err() {
+            log.warning(format!(
+                "MiniMax 请求没能发出(会话已关闭) | {request_summary}"
+            ));
+            return Err(AsrError::Request("MiniMax HTTP 会话已关闭".to_string()));
+        }
 
-        let body = match transport {
-            Transport::Response { status, body } => {
-                if status != 200 {
-                    return Err(error_from(&body, status));
-                }
-                body
-            }
+        let Ok(transport) = answer.recv() else {
+            log.warning(format!(
+                "MiniMax 请求没有回信(会话异常结束) | {request_summary} 耗时={:.2}s",
+                started.elapsed().as_secs_f64()
+            ));
+            return Err(AsrError::Request("MiniMax HTTP 会话异常结束".to_string()));
+        };
+        let elapsed = started.elapsed().as_secs_f64();
+
+        let (status, body) = match transport {
+            Transport::Response { status, body } => (status, body),
             Transport::Timeout(detail) => {
+                log.warning(format!(
+                    "MiniMax 请求超时 | {request_summary} 耗时={elapsed:.2}s 超时上限={:.0}s 详情={detail}",
+                    self.timeout.as_secs_f64()
+                ));
                 return Err(AsrError::Request(format!(
                     "网络请求超时({:.0}s):{detail}",
                     self.timeout.as_secs_f64()
-                )))
+                )));
             }
             Transport::Failed(detail) => {
-                return Err(AsrError::Request(format!("网络请求失败:{detail}")))
+                log.warning(format!(
+                    "MiniMax 请求失败(没拿到 HTTP 响应) | {request_summary} 耗时={elapsed:.2}s 详情={detail}"
+                ));
+                return Err(AsrError::Request(format!("网络请求失败:{detail}")));
             }
         };
 
-        let text = parse_text(&body)?;
+        let body_for_log = response_body_for_log(&body, &key);
+        let parse_path = describe_response_shape(&body);
 
-        get_logger("asr.net").info(format!(
-            "MiniMax 识别完成 {:.1}s 音频 / {:.1}s 耗时: {text}",
-            req.samples.len() as f64 / src_rate as f64,
-            started.elapsed().as_secs_f64()
-        ));
+        if status != 200 {
+            let error = error_from(&body, status);
+            log.warning(format!(
+                "MiniMax 响应非 200 | {request_summary} HTTP={status} 耗时={elapsed:.2}s 解析路径={parse_path} 错误信封={error} 响应原文={body_for_log}"
+            ));
+            return Err(error);
+        }
+
+        let text = match parse_text(&body) {
+            Ok(text) => text,
+            Err(error) => {
+                log.warning(format!(
+                    "MiniMax 响应解析失败 | {request_summary} HTTP={status} 耗时={elapsed:.2}s 解析路径={parse_path} 错误={error} 响应原文={body_for_log}"
+                ));
+                return Err(error);
+            }
+        };
+
+        if text.is_empty() {
+            // 空结果以前和成功一样是 INFO、一样叫"识别完成"，日志里根本看不出有一半
+            // 请求没认出字。空结果一律 WARNING，并且必须带上响应原文和解析路径 ——
+            // 没有这两样，就分不清是 API 回了空 text 还是我们解析时把 text 弄丢了。
+            log.warning(format!(
+                "MiniMax 识别结果为空 text=\"\" | {request_summary} HTTP={status} 耗时={elapsed:.2}s 解析路径={parse_path} 响应原文={body_for_log}"
+            ));
+        } else {
+            log.info(format!(
+                "MiniMax 识别完成 text=\"{text}\" | {request_summary} HTTP={status} 耗时={elapsed:.2}s 解析路径={parse_path} 响应原文={body_for_log}"
+            ));
+        }
 
         Ok(text)
     }
@@ -495,6 +572,87 @@ fn json_to_string(value: &serde_json::Value) -> String {
     match value.as_str() {
         Some(text) => text.to_string(),
         None => value.to_string(),
+    }
+}
+
+/// 调用方线程名。
+///
+/// 后端自己分不清"最终位整段"和"预览位分句"（`transcribe` 对两者一视同仁），
+/// 但线程名对得上：最终位跑在 `asr-run`，预览位跑在 `asr-preview`。
+fn caller_thread_name() -> String {
+    std::thread::current()
+        .name()
+        .unwrap_or("未命名线程")
+        .to_string()
+}
+
+/// 实际发出的 multipart 字段（文本字段记 `名字=值`，文件字段只记文件名与 MIME）。
+fn describe_multipart_fields(fields: &[(String, String)]) -> String {
+    let mut parts: Vec<String> = fields
+        .iter()
+        .map(|(name, value)| format!("{name}={value}"))
+        .collect();
+    parts.push(format!(
+        "{FILE_FIELD_NAME}={UPLOAD_FILE_NAME}({UPLOAD_MIME})"
+    ));
+    parts.join(",")
+}
+
+/// 响应原文写进日志的形态：先脱敏、再压成一行、最后截断。
+///
+/// **顺序不能反**：先截断会把密钥切成两半，留在日志里的那一半照样是泄露。
+fn response_body_for_log(body: &str, secret: &str) -> String {
+    let redacted = if secret.is_empty() {
+        body.to_string()
+    } else {
+        body.replace(secret, REDACTED_SECRET_MARK)
+    };
+    // 换行会把一条日志裂成好几行，按时间点 grep 时对不上号。
+    let single_line = redacted.replace('\r', "").replace('\n', "\\n");
+
+    let total = single_line.chars().count();
+    if total <= LOG_BODY_MAX_CHARS {
+        return single_line;
+    }
+
+    let head: String = single_line.chars().take(LOG_BODY_MAX_CHARS).collect();
+    format!("{head}…(已截断,原文共 {total} 字符)")
+}
+
+/// 响应体的解析路径摘要（只给日志看；结果判定仍然只认 [`parse_text`]）。
+///
+/// 空结果时要能一眼分清四种情况：压根不是 JSON / 顶层不是对象 / 没有 `text` 字段 /
+/// `text` 就是空串（或只有空白）。这四种的修法完全不同，只记"结果为空"等于什么都没记。
+fn describe_response_shape(body: &str) -> String {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(body) else {
+        return "JSON=否".to_string();
+    };
+
+    let Some(object) = value.as_object() else {
+        return format!("JSON=是 顶层不是对象({})", json_kind(&value));
+    };
+
+    let keys: Vec<&str> = object.keys().map(String::as_str).collect();
+    let text_field = match object.get("text") {
+        None => "text字段=缺失".to_string(),
+        Some(field) => match field.as_str() {
+            Some(text) => format!("text字段=字符串(长度 {})", text.chars().count()),
+            None => format!("text字段=非字符串({})", json_kind(field)),
+        },
+    };
+
+    format!("JSON=是 顶层字段=[{}] {text_field}", keys.join(","))
+}
+
+/// JSON 值的类型名（给日志看）。
+fn json_kind(value: &serde_json::Value) -> &'static str {
+    match value {
+        serde_json::Value::Null => "null",
+        serde_json::Value::Bool(_) => "布尔",
+        serde_json::Value::Number(_) => "数字",
+        serde_json::Value::String(_) => "字符串",
+        serde_json::Value::Array(_) => "数组",
+        serde_json::Value::Object(_) => "对象",
     }
 }
 
@@ -601,7 +759,7 @@ fn build_form(job: &PostJob) -> reqwest::multipart::Form {
 
     let part = reqwest::multipart::Part::bytes(job.file_bytes.clone())
         .file_name(job.file_name.clone());
-    let part = match part.mime_str("audio/wav") {
+    let part = match part.mime_str(UPLOAD_MIME) {
         Ok(part) => part,
         Err(err) => {
             // 常量 MIME 解析不了不该发生；真发生了就退一步只靠扩展名
@@ -611,7 +769,7 @@ fn build_form(job: &PostJob) -> reqwest::multipart::Form {
         }
     };
 
-    form.part("file", part)
+    form.part(FILE_FIELD_NAME, part)
 }
 
 #[cfg(test)]
@@ -764,6 +922,58 @@ mod tests {
     fn 空音频_直接返回空串() {
         let backend = MinimaxBackend::default();
         assert_eq!(backend.transcribe(&request(0)).unwrap(), "");
+    }
+
+    #[test]
+    fn 响应原文进日志前_脱敏且压成一行() {
+        let body = "{\"text\":\"ok\",\"echo\":\"sk-secret-123\"}\n第二行";
+        let logged = response_body_for_log(body, "sk-secret-123");
+
+        assert!(!logged.contains("sk-secret-123"), "{logged}");
+        assert!(logged.contains(REDACTED_SECRET_MARK), "{logged}");
+        assert!(!logged.contains('\n'), "{logged}");
+        assert!(logged.contains("第二行"), "{logged}");
+    }
+
+    #[test]
+    fn 响应原文超长时截断并注明原长() {
+        let body = "a".repeat(LOG_BODY_MAX_CHARS + 10);
+        let logged = response_body_for_log(&body, "");
+
+        assert!(logged.contains("已截断"), "{logged}");
+        assert!(logged.contains(&(LOG_BODY_MAX_CHARS + 10).to_string()), "{logged}");
+        assert_eq!(logged.chars().filter(|c| *c == 'a').count(), LOG_BODY_MAX_CHARS);
+    }
+
+    #[test]
+    fn 解析路径_区分四种拿不到文本的响应() {
+        assert_eq!(describe_response_shape("<html>502</html>"), "JSON=否");
+        assert_eq!(describe_response_shape("[1, 2]"), "JSON=是 顶层不是对象(数组)");
+        assert_eq!(
+            describe_response_shape("{\"foo\":1}"),
+            "JSON=是 顶层字段=[foo] text字段=缺失"
+        );
+        assert_eq!(
+            describe_response_shape("{\"text\":\"\",\"duration\":6.8}"),
+            "JSON=是 顶层字段=[text,duration] text字段=字符串(长度 0)"
+        );
+        assert_eq!(
+            describe_response_shape("{\"text\":null}"),
+            "JSON=是 顶层字段=[text] text字段=非字符串(null)"
+        );
+    }
+
+    #[test]
+    fn multipart_字段清单_与实际发出的字段一致() {
+        let fields = vec![
+            ("model".to_string(), "asr-1.0".to_string()),
+            ("response_format".to_string(), "json".to_string()),
+            ("stream".to_string(), "false".to_string()),
+        ];
+        assert_eq!(
+            describe_multipart_fields(&fields),
+            "model=asr-1.0,response_format=json,stream=false,file=audio.wav(audio/wav)"
+        );
     }
 
     #[test]

@@ -9,6 +9,8 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::log::get_logger;
+
 /// 运行时路径集合（全部从项目根派生）。
 pub struct Paths;
 
@@ -116,7 +118,14 @@ impl Paths {
         Self::data_dir().join("webview")
     }
 
-    /// 确保数据目录存在（建不出来就算了，不拖垮程序）。
+    /// 确保数据目录存在（建不出来不拖垮程序，但**必须留痕**）。
+    ///
+    /// 目录建不出来意味着这一路的配置 / 日志 / 录音 / 留档全都写不进去，而那些失败各自
+    /// 发生在很久之后（用户下一次改设置、下一次录音），没有这条就串不起来。
+    ///
+    /// ⚠ 装配链里这一步排在日志初始化**之前**，所以这里发出的 ERROR 走的是控制台那一路
+    /// （见 `log::write` 的未初始化分支）；有控制台 / 自检时看得见，双击运行时看不到 ——
+    /// 那一档的线索由后面每一次写文件失败的报告补上。
     pub fn ensure_dirs() {
         let dirs = [
             Self::data_dir(),
@@ -126,7 +135,13 @@ impl Paths {
             Self::transcripts_path().parent().map(Path::to_path_buf).unwrap_or_default(),
         ];
         for dir in dirs {
-            let _ = std::fs::create_dir_all(dir);
+            // 空路径是"没派生出来"，不是故障：建它只会得到一句无意义的报错。
+            if dir.as_os_str().is_empty() {
+                continue;
+            }
+            if let Err(error) = std::fs::create_dir_all(&dir) {
+                get_logger("paths").error(format!("建目录 {} 失败: {error}", dir.display()));
+            }
         }
     }
 }

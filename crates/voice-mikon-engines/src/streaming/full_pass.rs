@@ -162,7 +162,10 @@ impl FullPassEngine {
         }
 
         if let Err(message) = push_partial(self.partial.as_ref(), &text) {
-            get_logger("asr.stream").debug(format!("partial 回调异常: {message}"));
+            // 回调炸了 = 预览文字推不出去，这是"预览零出字"的第二种可能原因，
+            // 必须看得见（分句引擎那边同一条已经是 WARNING）。整段引擎的刷新节奏是
+            // 1.5 秒一条，不算高频，不需要再限流。
+            get_logger("asr.stream").warning(format!("partial 回调异常: {message}"));
         }
     }
 

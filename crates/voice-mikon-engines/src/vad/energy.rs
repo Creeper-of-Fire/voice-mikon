@@ -7,8 +7,19 @@
 //! （模型加载失败 / 采样率不支持 / ONNX Runtime 动态库没装）。
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::sync::atomic::{AtomicU64, Ordering};
 
-use super::{frame_rms, NoiseFloorFn, VadError, VoiceDetector};
+use voice_mikon_utils::get_logger;
+
+use super::{frame_rms, panic_message, NoiseFloorFn, VadError, VoiceDetector};
+
+/// 底噪供数 panic 的累计次数（限流用）。
+///
+/// 底噪是**每帧**问一次（20ms 一帧）：一旦供数口炸了就是每帧都炸，全记会把日志刷满。
+static FLOOR_PANIC_COUNT: AtomicU64 = AtomicU64::new(0);
+
+/// 首次之后每隔多少次再记一条汇总。
+const FLOOR_PANIC_REPORT_INTERVAL: u64 = 500;
 
 /// 开门：超过底噪 2.5 倍才算"说话了"。
 pub const GATE_OPEN_FACTOR: f64 = 2.5;
@@ -68,7 +79,20 @@ impl EnergyVadDetector {
         let source = self.noise_floor.as_ref()?;
         match catch_unwind(AssertUnwindSafe(|| source())) {
             Ok(floor) => floor,
-            Err(_) => None,
+            Err(payload) => {
+                // panic 之后门限会退到兜底值，判定可能整轮失灵（预览一直不出字），
+                // 必须留痕；但这是每帧调用，只记第一次，之后按累计次数汇总。
+                let count = FLOOR_PANIC_COUNT.fetch_add(1, Ordering::Relaxed) + 1;
+                if count == 1 {
+                    get_logger("asr.vad").error(format!(
+                        "底噪供数 panic，判定门限已退到兜底值: {}",
+                        panic_message(payload)
+                    ));
+                } else if count % FLOOR_PANIC_REPORT_INTERVAL == 0 {
+                    get_logger("asr.vad").error(format!("底噪供数仍在 panic（累计 {count} 次）"));
+                }
+                None
+            }
         }
     }
 }

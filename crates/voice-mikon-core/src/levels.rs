@@ -12,11 +12,14 @@
 //! 底噪抬高 9 dB，固定门被穿过，安静时电平条 65% 满格）。门随底噪走才是对的。
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
 
+use voice_mikon_utils::get_logger;
+
+use crate::notify::panic_text;
 use crate::traits::LevelSource;
 
 /// 电平映射区间：dBFS → 0..1。
@@ -166,9 +169,15 @@ impl LevelPump {
     /// 停止电平泵（幂等）。
     pub fn stop(&self) {
         self.stop.store(true, Ordering::SeqCst);
-        let handle = self.thread.lock().take();
-        if let Some(h) = handle {
-            let _ = h.join();
+        let thread_handle = self.thread.lock().take();
+        if let Some(thread_handle) = thread_handle {
+            // join 失败 = 泵线程自己 panic 过：电平推送从那一刻起就是哑的，
+            // 界面电平条会一直冻在旧值上，必须留痕。
+            if thread_handle.join().is_err() {
+                get_logger("core.levels").warning(
+                    "电平泵线程异常结束（join 失败），电平推送可能已经停摆",
+                );
+            }
         }
     }
 }
@@ -195,11 +204,35 @@ fn map_frame(source: &Arc<Mutex<Option<Box<dyn LevelSource>>>>) -> Option<LevelF
     Some(LevelFrame { levels: mapped, elapsed: src.elapsed() })
 }
 
+/// 电平订阅者 panic 的累计次数（限流用）。
+///
+/// 电平是 30fps 推的：订阅者一旦炸了就是**每帧**炸一次，全记会把日志刷满，
+/// 反而把真正的那一条淹掉。
+static LISTENER_PANIC_COUNT: AtomicU64 = AtomicU64::new(0);
+
+/// 首次之后每隔多少次再记一条汇总（30fps 下约 20 秒一条）。
+const LISTENER_PANIC_REPORT_INTERVAL: u64 = 600;
+
 /// 推给订阅者（一个炸了不影响其它）。
 fn publish(listeners: &Arc<Mutex<Vec<LevelCallback>>>, frame: &LevelFrame) {
     let targets = listeners.lock();
-    for cb in targets.iter() {
-        // 一个订阅者 panic 不该带垮泵（catch_unwind 交给调用方线程安全处理）
-        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| cb(frame)));
+    for callback in targets.iter() {
+        // 一个订阅者 panic 不该带垮泵，但也不能静默：订阅者哑掉之后界面电平条就冻住了，
+        // 日志里必须看得出"是谁哑的、说了什么"。
+        if let Err(payload) =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| callback(frame)))
+        {
+            let count = LISTENER_PANIC_COUNT.fetch_add(1, Ordering::Relaxed) + 1;
+            if count == 1 {
+                get_logger("core.levels").error(format!(
+                    "电平订阅者 panic，已拦下: {}",
+                    panic_text(payload)
+                ));
+            } else if count % LISTENER_PANIC_REPORT_INTERVAL == 0 {
+                get_logger("core.levels").error(format!(
+                    "电平订阅者仍在 panic（累计 {count} 次）"
+                ));
+            }
+        }
     }
 }

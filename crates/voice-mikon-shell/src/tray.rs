@@ -343,14 +343,17 @@ impl TrayIcon {
 
         // 让托盘线程自己做 NIM_DELETE + 销毁（图标句柄属于那一条线程的窗口）。
         // SAFETY: hwnd 是托盘线程建的有效窗口；PostMessageW 不阻塞。
-        let _ = unsafe {
+        // 投不进去 = 托盘线程收不到收尾指令，图标和窗口都会随进程被杀而留下残骸。
+        if let Err(error) = unsafe {
             PostMessageW(
                 Some(HWND(hwnd as *mut c_void)),
                 WM_TRAY_SHUTDOWN,
                 WPARAM(0),
                 LPARAM(0),
             )
-        };
+        } {
+            get_logger("shell.tray").warning(format!("向托盘线程投递收尾消息失败: {error}"));
+        }
 
         let done = self.done.lock().take();
         if let Some(done) = done {
@@ -378,14 +381,17 @@ impl TrayIcon {
         }
 
         // SAFETY: hwnd 是托盘线程建的有效窗口（收尾时先置 0 再销毁）。
-        let _ = unsafe {
+        // 投不进去 = 这次状态更新丢了：托盘图标会停在旧状态上（录音中却显示空闲）。
+        if let Err(error) = unsafe {
             PostMessageW(
                 Some(HWND(hwnd as *mut c_void)),
                 message,
                 WPARAM(0),
                 LPARAM(0),
             )
-        };
+        } {
+            get_logger("shell.tray").warning(format!("向托盘线程投递消息 {message:#x} 失败: {error}"));
+        }
     }
 }
 
@@ -568,7 +574,10 @@ fn remove_icon(hwnd: HWND, state: &mut TrayThread) {
     let data = notify_data(hwnd, NOTIFY_ICON_DATA_FLAGS(0));
 
     // SAFETY: 同 apply_state；NIM_DELETE 只用 hWnd + uID 定位图标。
-    let _ = unsafe { Shell_NotifyIconW(NIM_DELETE, &data) };
+    // 删不掉 = 进程退出后托盘里还留着一枚点不动的死图标，用户会以为程序没退干净。
+    if !unsafe { Shell_NotifyIconW(NIM_DELETE, &data) }.as_bool() {
+        get_logger("shell.tray").warning("托盘图标删除失败，退出后可能残留一枚死图标");
+    }
 
     let icon = std::mem::replace(&mut state.icon, HICON(ptr::null_mut()));
     destroy_icon(icon);

@@ -46,6 +46,7 @@ use voice_mikon_core::levels::LevelFrame;
 use voice_mikon_core::notify::Notification;
 use voice_mikon_core::presenter::VoiceBarPresenter;
 use voice_mikon_core::protocol::{DisplayModes, DisplayPayload};
+use voice_mikon_utils::get_logger;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -151,17 +152,29 @@ pub fn install(presenter: Arc<VoiceBarPresenter>, hooks: Hooks) -> OverlayBindin
     });
 
     // 三个窗口各一个动作处理器（OnceLock，重复注册返回 false）。
+    //
+    // 注册被拒必须留痕：处理器装不上 = 这个窗口的点击全部落空，用户看到的是
+    // "点了没反应"，而应用层以为已经接上了。重复注册说明装配链被跑了两遍
+    //（旧处理器还活着，新事件会走旧的那份），这本身就是一条要查的线索。
     let for_capsule = Arc::clone(&shared);
-    let _ = capsule::set_action_handler(move |action| for_capsule.on_capsule_action(action));
+    if !capsule::set_action_handler(move |action| for_capsule.on_capsule_action(action)) {
+        get_logger("overlay.binding").warning("胶囊动作处理器已存在，本次注册被忽略（胶囊点击仍走旧处理器）");
+    }
     let for_menu = Arc::clone(&shared);
-    let _ = orb_menu::set_action_handler(move |action| for_menu.on_orb_menu_action(action));
+    if !orb_menu::set_action_handler(move |action| for_menu.on_orb_menu_action(action)) {
+        get_logger("overlay.binding").warning("球菜单动作处理器已存在，本次注册被忽略（菜单点击仍走旧处理器）");
+    }
     let for_indicator = Arc::clone(&shared);
-    let _ = indicator::set_action_handler(move |action| for_indicator.on_indicator_action(action));
+    if !indicator::set_action_handler(move |action| for_indicator.on_indicator_action(action)) {
+        get_logger("overlay.binding").warning("提示气泡动作处理器已存在，本次注册被忽略（气泡点击仍走旧处理器）");
+    }
 
     // 拖球期间窗口每挪一步都要让菜单 / 气泡重新摆位：它们是独立窗口，不会自己跟过来。
     // 宿主在窗口线程上同步回调（不走动作回传），菜单才跟得紧。
     let for_drag = Arc::clone(&shared);
-    let _ = capsule::set_drag_observer(move |bounds| for_drag.on_orb_dragged(bounds));
+    if !capsule::set_drag_observer(move |bounds| for_drag.on_orb_dragged(bounds)) {
+        get_logger("overlay.binding").warning("拖拽跟随处理器已存在，本次注册被忽略（拖球时菜单 / 气泡可能不跟随）");
+    }
 
     // ⚠ 订阅顺序即初始投递顺序（订阅即投递当前值）：球的显隐必须先于显示状态就位，
     // 否则装配期先收到一次 `orb` 模式时还不知道球开着，会把窗口误收一次。
@@ -457,10 +470,15 @@ impl Shared {
         }
         match action {
             CapsuleAction::StartRecording => {
-                // 点球那一下窗口已经被激活了：先把前台还给用户，否则这一轮识别完的
-                // 文字会贴到胶囊自己身上（C# 的 PrepareStartRecording / 焦点陷阱）。
-                self.give_back_focus();
                 let (ok, hint) = self.presenter.try_start_recording();
+
+                // 点球那一下窗口已经被激活了：把前台还给用户，否则这一轮识别完的
+                // 文字会贴到胶囊自己身上（C# 的 PrepareStartRecording / 焦点陷阱）。
+                //
+                // 焦点归还是给**注入落点**用的（落点 = 识别完成时的前台窗口），和录音启动
+                // 没有顺序依赖 —— 所以排在启动之后：跨线程挂输入队列那一下就不挡在
+                // "点了没反应"前面。
+                self.give_back_focus();
                 if !ok && !hint.is_empty() {
                     // 模型还在加载：controller 拒了，但"点了没反应"在用户眼里就是球坏了。
                     self.show_hint(&hint);

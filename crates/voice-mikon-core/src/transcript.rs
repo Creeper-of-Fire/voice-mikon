@@ -32,6 +32,8 @@ use std::path::Path;
 
 use serde::Serialize;
 
+use voice_mikon_utils::get_logger;
+
 /// 没听清（最终文本是空的）这一轮的原因码。
 ///
 /// 与注入器的原因码同一套写法（见 `voice_mikon_shell::inject`）：复盘时一眼能看出
@@ -68,7 +70,19 @@ pub fn now_stamp() -> String {
 /// 追加一条留档。
 ///
 /// 目录不存在就现建；失败返回 `Err` —— 调用方负责兜住，不影响主流程。
+///
+/// 失败就地留一条 WARNING：留档写不进去 = 这一轮的话找不回来了（注入失败时它是唯一的
+/// 找回路径），而这个损失对用户是实打实的，不能因为"留档是副产品"就把它咽下去。
 pub fn append(path: &Path, record: &TranscriptRecord) -> Result<(), String> {
+    let result = append_record(path, record);
+    if let Err(message) = &result {
+        get_logger("core.transcript").warning(message.clone());
+    }
+    result
+}
+
+/// 追加一条留档（只返回失败原因，日志由 [`append`] 统一记）。
+fn append_record(path: &Path, record: &TranscriptRecord) -> Result<(), String> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)
             .map_err(|e| format!("建转录目录 {} 失败: {e}", dir.display()))?;

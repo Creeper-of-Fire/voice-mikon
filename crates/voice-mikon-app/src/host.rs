@@ -381,7 +381,10 @@ impl AppHost {
                 match RecordingStore::save_recording(audio, rate) {
                     Ok(path) => path,
                     Err(err) => {
-                        get_logger("main").debug(format!("录音留存失败: {err}"));
+                        // 留存失败不影响这一轮识别，但"没存上"对复盘是实打实的损失：
+                        // 那一段音频不会再来一次，日后排查"预览零出字"就没有素材可比对。
+                        // 藏在 debug 里等于默认用户永远不需要它 —— 用 WARNING 让人看得见。
+                        get_logger("main").warning(format!("录音留存失败: {err}"));
                         None
                     }
                 }

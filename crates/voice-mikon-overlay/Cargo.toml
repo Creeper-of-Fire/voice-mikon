@@ -43,3 +43,7 @@ tokio = { workspace = true }
 # 接线层 binding.rs 直接接 voice-mikon-core 的 VoiceBarPresenter / DisplayPayload / Notification。
 # 依赖方向是 overlay(AGPL) → core(MIT)，MIT 区不会反向拿到 AGPL 的东西。
 voice-mikon-core = { workspace = true }
+
+# 日志。宿主层原本只在 stderr 留痕，而 GUI 子系统下 stderr 句柄为空 —— 双击运行时那些
+# 故障记录**直接丢弃**。utils 是依赖图最底层的叶子节点，overlay 接它不引入新方向。
+voice-mikon-utils.workspace = true

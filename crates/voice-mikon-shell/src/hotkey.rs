@@ -364,7 +364,12 @@ impl HotKeyWindow {
         let thread_id = self.thread_id.swap(0, Ordering::SeqCst);
         if thread_id != 0 {
             // SAFETY: 纯数值入参；目标线程 id 是我们自己的热键线程。
-            let _ = unsafe { PostThreadMessageW(thread_id, WM_QUIT, WPARAM(0), LPARAM(0)) };
+            // 投不进去 = 热键线程可能退不掉：全局热键还注册着，"退出后马上重启"会注册冲突。
+            if let Err(error) =
+                unsafe { PostThreadMessageW(thread_id, WM_QUIT, WPARAM(0), LPARAM(0)) }
+            {
+                get_logger("shell.hotkey").warning(format!("向热键线程投递退出消息失败: {error}"));
+            }
         }
 
         // 带超时等线程收尾（线程函数最后会发 done）。
@@ -380,7 +385,10 @@ impl HotKeyWindow {
         let thread = self.thread.lock().take();
         if let Some(thread) = thread {
             // 线程已经发过 done，这里 join 不会卡住；万一卡住也只影响退出这几百毫秒。
-            let _ = thread.join();
+            // join 失败 = 热键线程自己 panic 过：它早就在某处哑了，收尾时必须留痕。
+            if thread.join().is_err() {
+                get_logger("shell.hotkey").warning("热键线程异常结束（join 失败）");
+            }
         }
 
         self.hwnd.store(0, Ordering::SeqCst);

@@ -2204,6 +2204,7 @@ dependencies = [
  "image",
  "tokio",
  "voice-mikon-core",
+ "voice-mikon-utils",
  "windows 0.62.2",
  "windows-numerics",
 ]

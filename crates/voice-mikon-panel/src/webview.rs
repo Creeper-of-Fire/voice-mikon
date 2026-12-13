@@ -226,8 +226,14 @@ impl WebView {
     pub fn close(self) {
         // SAFETY: 都在创建它们的 UI 线程上；先摘事件再关控件，
         // 免得关的过程中还有回调打进来。
-        let _ = unsafe { self.core.remove_WebMessageReceived(self.message_token) };
-        let _ = unsafe { self.controller.Close() };
+        // 关失败 = 面板关不掉 / 事件还挂着（关闭过程中继续收前端消息），用户看到的是
+        // "点了关闭没反应"，必须留痕。
+        if let Err(error) = unsafe { self.core.remove_WebMessageReceived(self.message_token) } {
+            get_logger("webview.panel").warning(format!("摘掉前端消息回调失败: {error}"));
+        }
+        if let Err(error) = unsafe { self.controller.Close() } {
+            get_logger("webview.panel").warning(format!("关闭 WebView2 控件失败: {error}"));
+        }
     }
 }
 

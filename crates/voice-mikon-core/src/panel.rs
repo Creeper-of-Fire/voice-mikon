@@ -138,8 +138,9 @@ impl PanelConfig for Mutex<Config> {
 
     fn save(&self) {
         // 写不进去不该拖垮面板：配置改动已经在内存里生效了，下次保存会补上。
-        if let Err(ex) = self.lock().save(None) {
-            get_logger("apps.panel").debug(format!("保存配置失败: {ex}"));
+        // 但"改了没存上"意味着用户下次启动设置就丢了 —— 必须看得见，不能只留 debug。
+        if let Err(error) = self.lock().save(None) {
+            get_logger("apps.panel").warning(format!("保存配置失败: {error}"));
         }
     }
 }

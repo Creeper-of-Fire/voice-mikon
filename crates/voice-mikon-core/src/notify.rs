@@ -115,9 +115,19 @@ impl NotificationHub {
         self.write_log(&note);
 
         let targets = self.inner.lock();
-        for cb in targets.subscribers.iter() {
-            // 一个订阅者炸了不该影响其它订阅者（对齐 Python 版逐个 try）。
-            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| cb(&note)));
+        for (index, callback) in targets.subscribers.iter().enumerate() {
+            // 一个订阅者炸了不该影响其它订阅者（对齐 Python 版逐个 try），
+            // 但"炸了"必须留痕：订阅者 panic 之后它那条链路就哑了（界面不再更新），
+            // 不记的话日志里只剩一句"界面没反应"，查不出是谁哑的、为什么哑的。
+            if let Err(payload) =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| callback(&note)))
+            {
+                get_logger("notify").error(format!(
+                    "通知订阅者 panic（kind={}，第 {index} 个订阅者），已拦下: {}",
+                    note.kind,
+                    panic_text(payload)
+                ));
+            }
         }
     }
 
@@ -149,15 +159,23 @@ impl NotificationHub {
         }
 
         let log = get_logger("notify");
-        if let Some(dir) = self.log_file.parent() {
-            let _ = std::fs::create_dir_all(dir);
+        if let Some(directory) = self.log_file.parent() {
+            if let Err(error) = std::fs::create_dir_all(directory) {
+                log.warning(format!("建通知日志目录 {} 失败: {error}", directory.display()));
+            }
         }
-        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&*self.log_file)
-        {
-            use std::io::Write;
-            let _ = writeln!(f, "{line}");
-        } else {
-            log.warning(format!("通知日志 {} 写入失败", self.log_file.display()));
+        // 通知日志是排查系统事件的唯一落盘出口：写不进去必须说清楚原因，
+        // 否则"通知发了但日志里没有"会被当成没发过。
+        match std::fs::OpenOptions::new().create(true).append(true).open(&*self.log_file) {
+            Ok(mut file) => {
+                use std::io::Write;
+                if let Err(error) = writeln!(file, "{line}") {
+                    log.warning(format!("写通知日志 {} 失败: {error}", self.log_file.display()));
+                }
+            }
+            Err(error) => {
+                log.warning(format!("通知日志 {} 打不开: {error}", self.log_file.display()));
+            }
         }
 
         let text = format!("notify {}: {}", note.kind, note.message);
@@ -208,6 +226,20 @@ mod tests {
 
         let _ = std::fs::remove_file(&path);
     }
+}
+
+/// 把 panic 载荷还原成一句话（写日志用）。
+///
+/// 订阅者 panic 的现场只会发生一次，日志里必须留下它说了什么 —— 只写"某订阅者 panic"
+/// 等于没写，排查时无从判断是哪个回调炸的。
+pub(crate) fn panic_text(payload: Box<dyn std::any::Any + Send>) -> String {
+    if let Some(text) = payload.downcast_ref::<&str>() {
+        return (*text).to_string();
+    }
+    if let Some(text) = payload.downcast_ref::<String>() {
+        return text.clone();
+    }
+    "未知 panic".to_string()
 }
 
 /// `yyyy-MM-dd HH:mm:ss`（本地时间）。

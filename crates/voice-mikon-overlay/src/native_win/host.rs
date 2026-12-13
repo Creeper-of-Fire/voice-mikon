@@ -8,7 +8,13 @@
 //! SPDX-FileCopyrightText: 2024 痕继痕迹 (henjicc/say-it) — GPL-3.0-only
 //!
 //! 与 say-it 的差异：剥离了主 crate 的诊断通道（`application::diagnostics` / `serde_json`），
-//! 宿主层不再依赖任何应用层设施；卡顿与 GPU 后端只在 stderr 留痕。
+//! 宿主层不依赖应用层的业务设施；卡顿与 GPU 后端仍在 stderr 留痕。
+//!
+//!
+//! **为什么又接了 `voice_mikon_utils`**：宿主层的 Win32 调用失败原本只写 stderr，而本程序是
+//! GUI 子系统（`#![windows_subsystem = "windows"]`）—— 双击运行时 stderr 句柄为空，那些
+//! 记录直接丢弃，等于"窗口命令投不进去""定时器没装上"这类故障完全不可见。utils 是依赖图
+//! 最底层的叶子节点（只管日志与路径），接它不引入新的依赖方向。
 use super::d2d::{D2dCanvas, DWriteText, SharedGraphics};
 use super::gpu::GpuSurface;
 use super::{
@@ -26,6 +32,7 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
+use voice_mikon_utils::get_logger;
 use windows::core::{HSTRING, PCWSTR};
 use windows::Win32::Foundation::{
     CloseHandle, GetLastError, ERROR_CLASS_ALREADY_EXISTS, HANDLE, HINSTANCE, HWND, LPARAM, LRESULT,
@@ -658,18 +665,58 @@ fn perform_idle_trim() {
     SharedGraphics::trim_idle_current_thread();
 }
 
+/// 各调用点失败次数的账本（限流用）。
+///
+/// 宿主层的这些调用在动画 / 拖拽 / 30fps 电平推送期间是**每帧**都在发的：
+/// 全记会把日志刷满，反而把真正的那一条淹掉。
+static WIN32_FAILURE_COUNTS: OnceLock<Mutex<HashMap<&'static str, u64>>> = OnceLock::new();
+
+/// 首次之后每隔多少次再记一条汇总。
+const WIN32_FAILURE_REPORT_INTERVAL: u64 = 600;
+
+/// 记一次 Win32 调用失败（首次记完整原因，之后按间隔记汇总）。
+///
+/// `what` 用**全称**写清楚是哪个调用、失败意味着什么 —— 日志里只写"PostMessageW 失败"
+/// 等于没写，读的人得自己回去猜它投的是哪条消息。
+fn report_win32_failure(what: &'static str, detail: impl std::fmt::Display) {
+    let counts = WIN32_FAILURE_COUNTS.get_or_init(|| Mutex::new(HashMap::new()));
+    let count = match counts.lock() {
+        Ok(mut guard) => {
+            let entry = guard.entry(what).or_insert(0);
+            *entry += 1;
+            *entry
+        }
+        // 账本锁中毒不该让宿主层跟着哑：照常记数，至少这一条不丢。
+        Err(poisoned) => {
+            let mut guard = poisoned.into_inner();
+            let entry = guard.entry(what).or_insert(0);
+            *entry += 1;
+            *entry
+        }
+    };
+
+    if count == 1 {
+        get_logger("overlay.host").warning(format!("{what}失败: {detail}"));
+    } else if count % WIN32_FAILURE_REPORT_INTERVAL == 0 {
+        get_logger("overlay.host").warning(format!("{what}仍在失败（累计 {count} 次）"));
+    }
+}
+
 /// 通知共享 UI 线程立刻回收空闲的软件渲染目标、已上传 DIB 与隐藏窗口的 GPU 设备。
 pub(crate) fn trim_idle() {
     let Some(hub) = HUB.get().and_then(Option::as_ref) else {
         return;
     };
     unsafe {
-        let _ = PostMessageW(
+        if let Err(error) = PostMessageW(
             Some(HWND(hub.hwnd as *mut _)),
             WM_IDLE_TRIM,
             WPARAM(0),
             LPARAM(0),
-        );
+        ) {
+            // 投不进去 = 空闲裁剪这轮不做：显存 / 内存继续占着，用户只会看到内存下不来。
+            report_win32_failure("向悬浮窗线程投递空闲裁剪消息", error);
+        }
     }
 }
 
@@ -678,12 +725,16 @@ fn wake_hub(hub: &OverlayHub, slot: Arc<dyn WindowSlot>) {
         ready.push_back(slot);
     }
     unsafe {
-        let _ = PostMessageW(
+        if let Err(error) = PostMessageW(
             Some(HWND(hub.hwnd as *mut _)),
             WM_COMMAND_QUEUED,
             WPARAM(0),
             LPARAM(0),
-        );
+        ) {
+            // 投不进去 = 这条命令**进了队列却没人取**：窗口会停在上一个状态上
+            //（显示状态 / 预览文字 / 电平都不再更新），而应用层以为已经发出去了。
+            report_win32_failure("向悬浮窗线程投递命令消息", error);
+        }
     }
 }
 
@@ -943,7 +994,11 @@ fn sync_timer<W: OverlaySpec>(hwnd: HWND, now: Instant) {
                             .saturating_duration_since(now)
                             .as_millis()
                             .clamp(1, u32::MAX as u128) as u32;
-                        let _ = SetTimer(Some(hwnd), WAKEUP_TIMER, delay_ms, None);
+                        // SetTimer 失败时返回 0（不是 Result）：定时器装不上 = 动画不会被唤醒，
+                        // 过渡会停在半路。
+                        if SetTimer(Some(hwnd), WAKEUP_TIMER, delay_ms, None) == 0 {
+                            report_win32_failure("安装动画唤醒定时器", GetLastError().0);
+                        }
                     }
                     None => {
                         let _ = KillTimer(Some(hwnd), WAKEUP_TIMER);
@@ -956,7 +1011,10 @@ fn sync_timer<W: OverlaySpec>(hwnd: HWND, now: Instant) {
         if !offscreen {
             unsafe {
                 if enable {
-                    let _ = SetTimer(Some(hwnd), CURSOR_POLL_TIMER, CURSOR_POLL_MS, None);
+                    // 光标轮询装不上 = 鼠标移出窗口时收不到离开事件，悬停态会卡住。
+                    if SetTimer(Some(hwnd), CURSOR_POLL_TIMER, CURSOR_POLL_MS, None) == 0 {
+                        report_win32_failure("安装光标轮询定时器", GetLastError().0);
+                    }
                 } else {
                     let _ = KillTimer(Some(hwnd), CURSOR_POLL_TIMER);
                 }
@@ -1068,12 +1126,15 @@ fn execute<W: OverlaySpec>(
                     state.cached_hit = None;
                 });
                 unsafe {
-                    let _ = ShowWindow(hwnd, SW_HIDE);
+                    // 藏不掉 = 该消失的球 / 胶囊还挂在屏幕上，用户会以为界面卡死了。
+                    if !ShowWindow(hwnd, SW_HIDE).as_bool() {
+                        report_win32_failure("隐藏悬浮窗", GetLastError().0);
+                    }
                 }
                 schedule_idle_trim_if_quiet();
             }
             WindowOp::RaiseTopmost => unsafe {
-                let _ = SetWindowPos(
+                if let Err(error) = SetWindowPos(
                     hwnd,
                     Some(HWND_TOPMOST),
                     0,
@@ -1081,7 +1142,10 @@ fn execute<W: OverlaySpec>(
                     0,
                     0,
                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
-                );
+                ) {
+                    // 提不上去 = 悬浮窗会被别的窗口盖住，用户以为球没了。
+                    report_win32_failure("把悬浮窗提到最前", error);
+                }
             },
             WindowOp::SetBounds(bounds) => {
                 with_state::<W, _>(hwnd, |state| state.surface.invalidate_bounds());
@@ -1091,7 +1155,7 @@ fn execute<W: OverlaySpec>(
                     W::GPU_COMPOSITION && last_redraw.is_some_and(|r| r > idx);
                 if !defer_to_gpu_present {
                     unsafe {
-                        let _ = SetWindowPos(
+                        if let Err(error) = SetWindowPos(
                             hwnd,
                             Some(HWND_TOPMOST),
                             bounds.x,
@@ -1099,7 +1163,10 @@ fn execute<W: OverlaySpec>(
                             bounds.width,
                             bounds.height,
                             SWP_NOACTIVATE,
-                        );
+                        ) {
+                            // 摆不到位 = 窗口尺寸 / 位置与模型算出来的对不上，画面会被拉伸或错位。
+                            report_win32_failure("设置悬浮窗位置与尺寸", error);
+                        }
                     }
                 }
                 // 窗口可能因此落到缩放率不同的屏上：系统在 SetWindowPos 里同步发
@@ -1110,7 +1177,7 @@ fn execute<W: OverlaySpec>(
             WindowOp::MoveTo { x, y } => {
                 with_state::<W, _>(hwnd, |state| state.surface.invalidate_bounds());
                 unsafe {
-                    let _ = SetWindowPos(
+                    if let Err(error) = SetWindowPos(
                         hwnd,
                         Some(HWND_TOPMOST),
                         x,
@@ -1118,7 +1185,10 @@ fn execute<W: OverlaySpec>(
                         0,
                         0,
                         SWP_NOSIZE | SWP_NOACTIVATE,
-                    );
+                    ) {
+                        // 挪不动 = 位置记忆失效：用户拖好的球下次启动会回到旧位置。
+                        report_win32_failure("移动悬浮窗", error);
+                    }
                 }
                 cached_layout = None; // 同 SetBounds：跨屏后 dpi 可能已经变了。
             }
@@ -1131,7 +1201,7 @@ fn execute<W: OverlaySpec>(
                 };
                 if next != style {
                     SetWindowLongPtrW(hwnd, GWL_EXSTYLE, next);
-                    let _ = SetWindowPos(
+                    if let Err(error) = SetWindowPos(
                         hwnd,
                         None,
                         0,
@@ -1139,7 +1209,11 @@ fn execute<W: OverlaySpec>(
                         0,
                         0,
                         SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
-                    );
+                    ) {
+                        // 刷不上 = 穿透样式没生效：要么点不穿（挡着用户的窗口），
+                        // 要么该接点击的时候接不到。
+                        report_win32_failure("刷新悬浮窗扩展样式", error);
+                    }
                 }
             },
             WindowOp::TrackMouseLeave => unsafe {
@@ -1149,7 +1223,10 @@ fn execute<W: OverlaySpec>(
                     hwndTrack: hwnd,
                     dwHoverTime: 0,
                 };
-                let _ = TrackMouseEvent(&mut track);
+                if let Err(error) = TrackMouseEvent(&mut track) {
+                    // 登记不上 = 鼠标移出窗口收不到 WM_MOUSELEAVE，悬停态会一直卡着。
+                    report_win32_failure("登记鼠标离开事件", error);
+                }
             },
             WindowOp::BeginDrag => {
                 // 记下按下那一刻的窗口原点：之后的位移一律相对它算，
@@ -1172,7 +1249,7 @@ fn execute<W: OverlaySpec>(
                     // SWP_NOACTIVATE：挪窗口不该把前台从用户所在的窗口抢走
                     // （点球那一下不抢焦点的规矩）。
                     unsafe {
-                        let _ = SetWindowPos(
+                        if let Err(error) = SetWindowPos(
                             hwnd,
                             None,
                             x + dx,
@@ -1180,7 +1257,10 @@ fn execute<W: OverlaySpec>(
                             0,
                             0,
                             SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
-                        );
+                        ) {
+                            // 拖不动 = 球不跟手，用户会以为拖拽功能坏了。
+                            report_win32_failure("拖拽悬浮窗", error);
+                        }
                     }
                     cached_layout = None; // 同 SetBounds：拖过屏的边界后 dpi 已经变了。
                     // 报的是挪完之后读回来的矩形：跨屏时系统已在 SetWindowPos 里同步发过
@@ -1211,8 +1291,13 @@ fn execute<W: OverlaySpec>(
             }
             WindowOp::Focus => unsafe {
                 if W::FOCUSABLE {
-                    let _ = SetForegroundWindow(hwnd);
-                    let _ = SetFocus(Some(hwnd));
+                    // 抢不到前台 = 注入落点算错：识别完的文字会被贴到别的窗口上。
+                    if !SetForegroundWindow(hwnd).as_bool() {
+                        report_win32_failure("把悬浮窗设为前台窗口", GetLastError().0);
+                    }
+                    if let Err(error) = SetFocus(Some(hwnd)) {
+                        report_win32_failure("把键盘焦点交给悬浮窗", error);
+                    }
                 }
             },
             WindowOp::Action(action) => W::dispatch(action),
@@ -1251,7 +1336,7 @@ fn place_ime<W: OverlaySpec>(hwnd: HWND) {
         if context.is_invalid() {
             return;
         }
-        let _ = ImmSetCompositionWindow(
+        if !ImmSetCompositionWindow(
             context,
             &COMPOSITIONFORM {
                 dwStyle: CFS_POINT,
@@ -1261,8 +1346,13 @@ fn place_ime<W: OverlaySpec>(hwnd: HWND) {
                 },
                 rcArea: area,
             },
-        );
-        let _ = ImmSetCandidateWindow(
+        )
+        .as_bool()
+        {
+            // 定位失败 = 输入法的组字窗跑到别处去了（常见是屏幕左上角），用户打字时看不见。
+            report_win32_failure("设置输入法组字窗口位置", GetLastError().0);
+        }
+        if !ImmSetCandidateWindow(
             context,
             &CANDIDATEFORM {
                 dwIndex: 0,
@@ -1273,7 +1363,12 @@ fn place_ime<W: OverlaySpec>(hwnd: HWND) {
                 },
                 rcArea: area,
             },
-        );
+        )
+        .as_bool()
+        {
+            // 候选窗定位失败 = 它会盖住正在输入的那一行。
+            report_win32_failure("设置输入法候选窗口位置", GetLastError().0);
+        }
         let _ = ImmReleaseContext(hwnd, context);
     }
 }
@@ -1379,7 +1474,10 @@ fn pointer_event<W: OverlaySpec>(hwnd: HWND, event: PointerEvent, now: Instant) 
     // 等点击引发的模型状态切换完成后再释放捕获，避免 ReleaseCapture 提前触发 WM_SETCURSOR 闪烁旧光标。
     if matches!(event, PointerEvent::LeftUp { .. }) {
         unsafe {
-            let _ = ReleaseCapture();
+            if let Err(error) = ReleaseCapture() {
+                // 放不掉 = 鼠标捕获一直挂在窗口上，用户点别的窗口会没反应。
+                report_win32_failure("释放鼠标捕获", error);
+            }
         }
     }
     finish::<W>(hwnd, now);

@@ -371,6 +371,18 @@ impl Drop for PipeAsrClient {
 /// 但这里拉起的是 `python asr_server.py` 本体（没有中间 shell），
 /// torch / qwen_asr 也不会自己再 fork —— 引 JobObject 换来的确定性不值这个复杂度。
 fn kill(child: &mut Child) {
-    let _ = child.kill();
-    let _ = child.wait();
+    // 已经退出的进程不必再杀：Windows 上 TerminateProcess 对已退出进程会报错，
+    // 那不是故障（子进程自己崩了也是这种情况）。try_wait 顺带把它回收了。
+    if let Ok(Some(_)) = child.try_wait() {
+        return;
+    }
+
+    // 杀不掉 = 子进程还活着：它占着显存和管道句柄，下次 load() 会另起一个，越积越多。
+    // 卸载路径不该因此失败，但必须留痕。
+    if let Err(error) = child.kill() {
+        get_logger("asr.pipe").warning(format!("结束本地推理子进程失败: {error}"));
+    }
+    if let Err(error) = child.wait() {
+        get_logger("asr.pipe").warning(format!("回收本地推理子进程失败: {error}"));
+    }
 }

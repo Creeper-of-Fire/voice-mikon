@@ -250,7 +250,11 @@ struct ClipboardOpen;
 impl Drop for ClipboardOpen {
     fn drop(&mut self) {
         // SAFETY: 守卫只在 OpenClipboard 成功之后构造，Drop 与 Open 一一对应。
-        let _ = unsafe { CloseClipboard() };
+        // 关板失败 = 剪贴板被本进程锁着不放，别的程序整整一个重试窗口都打不开板 ——
+        // 这是全局资源，必须留痕。Drop 里不能再 panic，所以只记日志。
+        if let Err(error) = unsafe { CloseClipboard() } {
+            log().warning(format!("关闭剪贴板失败: {error}"));
+        }
     }
 }
 

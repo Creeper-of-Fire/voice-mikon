@@ -91,6 +91,7 @@ impl PresenterCore for CoreController {
     }
 
     fn try_stop_recording(&self) {
+        // 控制器这个入口不返回结果（拒绝与失败都走通知流），所以这里没有可记的东西。
         let _ = CoreController::try_stop_recording(self);
     }
 
@@ -887,6 +888,9 @@ impl Shared {
 
         match note.kind.as_str() {
             kinds::RECORDING_REJECTED => self.enter_rejected(note),
+            // 录音器起不来：状态流会跟着退回 idle，但「录音中 → idle」在 presenter 眼里
+            // 是"这一轮被放弃"（已取消），会把错误盖掉 —— 所以失败必须由通知先进错误态。
+            kinds::RECORDING_FAILED => self.enter_error(note, String::new()),
             kinds::ASR_FAILED => self.enter_error(note, String::new()),
             kinds::INJECT_FAILED => self.enter_error(note, field_text(note, FIELD_TEXT)),
             kinds::MODIFIER_WAIT => self.enter_modifier_wait(note),

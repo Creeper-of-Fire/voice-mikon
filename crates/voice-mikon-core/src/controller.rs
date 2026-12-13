@@ -15,6 +15,21 @@
 //! 用户随时可以 `try_cancel_recording()` 放弃当前这一轮：录音中就丢掉音频，
 //! 识别中就作废结果 —— 两种情况都不识别、不注入，回到 IDLE。
 //!
+//! ## 「录音中」是承诺，不是音频流状态
+//!
+//! 对外状态 `RECORDING` 的含义是**用户已发起这一轮且尚未取消**，点击那一刻就成立，
+//! 不等音频流真正 play 起来。音频流就绪是它的一个**子阶段**（见 [`RecorderPhase`]），
+//! 由独立线程去完成：
+//!
+//! * 音频流起不来 → 发 `recording_failed` 通知，状态退回 idle（**不静默回落**）；
+//! * 音频流就绪 → 挂上录音器、起电平泵 / 预览线程；
+//! * 还没就绪时用户点「停止」/「取消」→ 这一次启动当场作废：不识别、不注入，
+//!   也不发「没在录音」这种误导通知（用户明明刚点过开始）。
+//!
+//! 为什么拆开：打开音频端点要等设备（首次枚举、后台探测让路、蓝牙从占用里退出来），
+//! 都是以秒计的。让界面等它，用户看到的就是「点了没反应」—— 而录音其实已经在路上了。
+//! 拆分之后界面在点击那一刻就展开，物理上"还没采到音"由失败回退如实交代。
+//!
 //! ## 几条不许改的规矩（每轮开工先读 `docs/core-api.md`）
 //!
 //! * **识别前不加本地预判**：录到的音频整段丢给模型，没有静音门 / 时长门 / 音量门。
@@ -99,6 +114,7 @@ const THREAD_ASR_RUN: &str = "asr-run";
 const THREAD_BACKEND_SWITCH: &str = "backend-switch";
 const THREAD_MODEL_SWITCH: &str = "model-switch";
 const THREAD_MAX_DURATION: &str = "max-duration";
+const THREAD_RECORDER_START: &str = "recorder-start";
 
 // ---------------------------------------------------------------- 内部状态机
 
@@ -152,6 +168,21 @@ struct PreviewHandle {
 /// drop sender 会让 `recv_timeout` 立刻返回，线程自己退出。
 struct TimerHandle {
     _cancel: mpsc::Sender<()>,
+}
+
+/// 这一轮录音器所处的阶段 —— 业务状态「录音中」的**子阶段**。
+///
+/// 「录音中」是用户发起且未取消的**承诺**；音频流就绪只是它的一个阶段（见模块文档）。
+///
+/// 阶段只在这一把锁里流转：启动线程的「判定作废 + 挂载」与停止 / 取消的「取走」
+/// 都在锁内完成 —— 交错起来不会把录音器挂到一个已经收尾的轮次上（那样就没人再停它）。
+enum RecorderPhase {
+    /// 没有进行中的录音（待机 / 识别中 / 这一轮已收尾）。
+    Idle,
+    /// 已承诺录音，音频流还在启动（启动线程在跑）。
+    Starting,
+    /// 音频流已就绪。
+    Ready(Arc<Mutex<RecorderSlot>>),
 }
 
 // ---------------------------------------------------------------- 控制器
@@ -209,7 +240,7 @@ impl CoreController {
             level_listeners: Mutex::new(Vec::new()),
             machine: Mutex::new(ControllerState::Starting),
             backend: Mutex::new(BackendSlot { kind, engine }),
-            recorder: Mutex::new(None),
+            recorder: Mutex::new(RecorderPhase::Idle),
             preview: Mutex::new(None),
             final_engine: Mutex::new(None),
             level_pump: Mutex::new(None),
@@ -417,7 +448,8 @@ struct Inner {
     /// 拿这一把锁串起来：启动加载和切换不会交叉。
     backend: Mutex<BackendSlot>,
 
-    recorder: Mutex<Option<Arc<Mutex<RecorderSlot>>>>,
+    /// 这一轮录音器的阶段（业务「录音中」的一个子阶段，见 [`RecorderPhase`]）。
+    recorder: Mutex<RecorderPhase>,
     preview: Mutex<Option<PreviewHandle>>,
     final_engine: Mutex<Option<Box<dyn StreamingEngine>>>,
     level_pump: Mutex<Option<LevelPump>>,
@@ -868,53 +900,38 @@ impl Inner {
             ControllerState::Idle | ControllerState::Error => {}
         }
 
-        let device = *self.input_device.lock();
-        let handle = match catch_unwind(AssertUnwindSafe(|| (self.recorder_factory)(device))) {
-            Ok(handle) => handle,
-            Err(payload) => {
-                log.error(format!("录音启动失败: {}", panic_message(payload)));
-                return self.recorder_start_failed();
-            }
-        };
-
-        let slot = Arc::new(Mutex::new(RecorderSlot::from(handle)));
-        let started = catch_unwind(AssertUnwindSafe(|| slot.lock().start()));
-        match started {
-            Ok(Ok(())) => {}
-            Ok(Err(msg)) => {
-                log.error(format!("录音启动失败: {msg}"));
-                return self.recorder_start_failed();
-            }
-            Err(payload) => {
-                log.error(format!("录音启动失败: {}", panic_message(payload)));
-                return self.recorder_start_failed();
-            }
-        }
-
-        *self.recorder.lock() = Some(Arc::clone(&slot));
-
         // 新的一轮：会话代号 +1，并清掉上一轮的取消标记。
         // 上一轮遗留的识别线程（如果还在跑）会因此过期，自动丢弃结果。
-        self.session.fetch_add(1, Ordering::SeqCst);
+        let session = self.session.fetch_add(1, Ordering::SeqCst) + 1;
         self.cancelled.store(false, Ordering::SeqCst);
 
+        *self.recorder.lock() = RecorderPhase::Starting;
+
+        // 承诺录音：状态当场进 Recording，不等音频流（见模块文档）。
         self.set_state(ControllerState::Recording);
 
         // 新一轮录音：先把上一轮残留的预览文字清掉
         self.update_state(|s| AppState { preview_text: String::new(), ..s.clone() });
 
-        // 电平泵跟着录音起（30fps 推**已映射**电平）
-        self.start_level_pump(Arc::clone(&slot));
-
-        // 最终位的引擎：整段引擎，最终结果只认它。
-        // 先造好放在那儿，停止录音时把完整音频喂进去、close 出最终文本。
-        let native_rate = self.native_rate_of(&slot);
-        *self.final_engine.lock() = Some(self.make_final_engine(native_rate));
-
-        self.start_preview(Arc::clone(&slot), native_rate);
-
         // 单次录音上限（config.max_duration）：到点自动停。
+        //
+        // 从**已承诺录音**这一刻算起，而不是从音频流就绪算起：presenter 的进度条也是
+        // 从进录音态开始走的（它不信录音器的 elapsed），两边同一口径才不会一个走满、
+        // 另一个还没到点。
         self.start_max_duration_timer();
+
+        // 音频流启动搬去独立线程：调用方（UI 线程 / 热键线程）不该被设备等住。
+        let weak = self.self_weak.clone();
+        let spawned = thread::Builder::new().name(THREAD_RECORDER_START.into()).spawn(move || {
+            if let Some(inner) = weak.upgrade() {
+                inner.start_recorder_job(session);
+            }
+        });
+        if let Err(ex) = spawned {
+            log.error(format!("起录音器启动线程失败: {ex}"));
+            // 启动线程起不来 = 这一轮的承诺兑现不了，按启动失败如实交代。
+            self.fail_recorder_start(session);
+        }
 
         CommandResult {
             ok: true,
@@ -924,7 +941,97 @@ impl Inner {
         }
     }
 
-    /// 录音器起不来：通知 + 失败结果（两条路径都要走通知，别让用户对着空气说话）。
+    /// 独立线程：造录音器 → 等音频流真正 play 起来 → 挂上这一轮。
+    ///
+    /// 跑在这里而不是调用方线程上，是因为打开音频端点要等设备：首次枚举、
+    /// 后台探测让路、蓝牙从占用里退出来，都是以秒计的。
+    fn start_recorder_job(&self, session: u64) {
+        let log = get_logger("core");
+
+        let device = *self.input_device.lock();
+        let handle = match catch_unwind(AssertUnwindSafe(|| (self.recorder_factory)(device))) {
+            Ok(handle) => handle,
+            Err(payload) => {
+                log.error(format!("录音启动失败: {}", panic_message(payload)));
+                self.fail_recorder_start(session);
+                return;
+            }
+        };
+
+        let slot = Arc::new(Mutex::new(RecorderSlot::from(handle)));
+        match catch_unwind(AssertUnwindSafe(|| slot.lock().start())) {
+            Ok(Ok(())) => {}
+            Ok(Err(msg)) => {
+                log.error(format!("录音启动失败: {msg}"));
+                self.fail_recorder_start(session);
+                return;
+            }
+            Err(payload) => {
+                log.error(format!("录音启动失败: {}", panic_message(payload)));
+                self.fail_recorder_start(session);
+                return;
+            }
+        }
+
+        // 音频流就绪：挂上这一轮的录音器，并起电平泵 / 最终引擎 / 预览。
+        //
+        // 「这一轮还作数吗」的判定、挂载、以及就绪后的衔接都在**同一把锁里**做完 ——
+        // 否则取消恰好落在判定与挂载之间时，录音器、电平泵、预览线程会被挂到一个
+        // 已经收尾的轮次上，再也没人停它们。
+        {
+            let mut phase = self.recorder.lock();
+            if !matches!(*phase, RecorderPhase::Starting) || self.is_stale(session) {
+                drop(phase);
+                log.debug("音频流就绪时这一轮已作废,把流还回去");
+                if catch_unwind(AssertUnwindSafe(|| slot.lock().stop())).is_err() {
+                    log.debug("作废的一轮停止录音器失败");
+                }
+                return;
+            }
+
+            *phase = RecorderPhase::Ready(Arc::clone(&slot));
+
+            // 电平泵跟着录音起（30fps 推**已映射**电平）
+            self.start_level_pump(Arc::clone(&slot));
+
+            // 最终位的引擎：整段引擎，最终结果只认它。
+            // 先造好放在那儿，停止录音时把完整音频喂进去、close 出最终文本。
+            let native_rate = self.native_rate_of(&slot);
+            *self.final_engine.lock() = Some(self.make_final_engine(native_rate));
+
+            self.start_preview(Arc::clone(&slot), native_rate);
+        }
+    }
+
+    /// 音频流起不来：把这一轮从「录音中」退回去，并明确告诉用户。
+    ///
+    /// 顺序是**先通知、后回 idle**：presenter 靠 `recording_failed` 通知进错误态，
+    /// 状态回 idle 只是让用户能立刻再来一轮 —— 反过来的话，错误态会被
+    /// 「录音中 → idle」那一段当成"这一轮被放弃"盖掉。
+    ///
+    /// 这一轮已经被用户取消 / 已被新一轮取代时**什么都不发**：用户早就不要这一轮了，
+    /// 再弹一条"录音启动失败"只会把取消的语义搅乱。
+    fn fail_recorder_start(&self, session: u64) {
+        let pending = {
+            let mut phase = self.recorder.lock();
+            let pending = matches!(*phase, RecorderPhase::Starting) && !self.is_stale(session);
+            *phase = RecorderPhase::Idle;
+            pending
+        };
+        if !pending {
+            return;
+        }
+
+        self.stop_max_duration_timer();
+        // 启动线程上没人接这个返回值：结果由通知和状态流交代。
+        let _ = self.recorder_start_failed();
+        self.set_state(ControllerState::Idle);
+    }
+
+    /// 录音器起不来：通知 + 失败结果。
+    ///
+    /// 通知是唯一出口 —— 用户已经对着麦克风开口了，悄悄吞掉失败等于让用户白说一遍。
+    /// 状态怎么退由 [`Self::fail_recorder_start`] 负责（顺序有讲究，见那里的注释）。
     fn recorder_start_failed(&self) -> CommandResult {
         self.notify("error", kinds::RECORDING_FAILED, "录音启动失败,请检查麦克风", &[]);
         CommandResult::rejected(REASON_RECORDER_START_FAILED, "录音启动失败,请检查麦克风")
@@ -948,8 +1055,20 @@ impl Inner {
             return;
         }
 
-        let Some(slot) = self.recorder.lock().take() else {
-            return;
+        let phase = std::mem::replace(&mut *self.recorder.lock(), RecorderPhase::Idle);
+        let slot = match phase {
+            RecorderPhase::Ready(slot) => slot,
+            RecorderPhase::Starting => {
+                // 音频流还没起来：这一轮压根没有音频可识别 —— 等同于用户放弃这一轮。
+                // 不发「没在录音」（用户明明刚点过开始），也不识别不注入。
+                self.cancelled.store(true, Ordering::SeqCst);
+                self.stop_max_duration_timer();
+                self.set_state(ControllerState::Idle);
+                self.update_state(|s| AppState { preview_text: String::new(), ..s.clone() });
+                return;
+            }
+            // 这一轮已经收尾过（取消 / 启动失败）：没有录音器可停。
+            RecorderPhase::Idle => return,
         };
 
         // 先停预览线程 —— 它用的是同一个后端，不停掉会和下面的整段识别抢 GPU
@@ -1033,11 +1152,13 @@ impl Inner {
                 // 再停预览线程 —— 它用的是同一个后端，不停掉会跟识别抢 GPU
                 self.stop_preview();
 
-                let slot = self.recorder.lock().take();
+                let phase = std::mem::replace(&mut *self.recorder.lock(), RecorderPhase::Idle);
                 self.stop_level_pump();
                 self.stop_max_duration_timer();
 
-                if let Some(slot) = slot {
+                // 音频流还没就绪（Starting）：启动线程醒来后会看到这一轮已作废，
+                // 自己把流还回去 —— 这里没有录音器可停。
+                if let RecorderPhase::Ready(slot) = phase {
                     if catch_unwind(AssertUnwindSafe(|| slot.lock().stop())).is_err() {
                         log.debug("取消录音时停止录音器失败");
                     }
@@ -1478,12 +1599,15 @@ impl Inner {
             }
         }
 
+        // 退出后不该再有录音器被挂上来：还在等音频流的启动线程据此作废。
+        self.cancelled.store(true, Ordering::SeqCst);
+
         self.stop_preview();
         self.stop_level_pump();
         self.stop_max_duration_timer();
 
-        let slot = self.recorder.lock().take();
-        if let Some(slot) = slot {
+        let phase = std::mem::replace(&mut *self.recorder.lock(), RecorderPhase::Idle);
+        if let RecorderPhase::Ready(slot) = phase {
             if catch_unwind(AssertUnwindSafe(|| slot.lock().stop())).is_err() {
                 // 停止失败不影响收尾
                 log.debug("停止录音器失败");
@@ -1664,6 +1788,7 @@ fn _assert_send_sync() {
 mod tests {
     use super::*;
     use crate::traits::{AsrError, Injector, LevelSource, Recorder, TranscribeRequest};
+    use parking_lot::Condvar;
 
     /// 假后端：`load` 立刻就绪，`transcribe` 固定出一句话。
     /// 测试只关心"控制器这一轮读到的配置值"，不关心识别内容。
@@ -1770,10 +1895,12 @@ mod tests {
         std::env::temp_dir().join(format!("voice-mikon-core-controller-test-{name}-transcripts.jsonl"))
     }
 
-    /// 装配跑一轮录音所需的最小依赖（不探测麦克风、不做预览、不留存录音）。
-    fn make_controller_with(
+    /// 装配跑一轮录音所需的最小依赖（不探测麦克风、不做预览、不留存录音），
+    /// 录音器工厂由调用方给 —— 要测启动时序就得换一颗能卡住的录音器。
+    fn make_controller_with_recorder_factory(
         config: Arc<Mutex<Config>>,
         injector: Arc<dyn Injector>,
+        recorder_factory: RecorderFactory,
         name: &str,
     ) -> CoreController {
         let notifier = NotificationHub::new(Some(test_notify_log(name)));
@@ -1781,13 +1908,38 @@ mod tests {
         let deps = ControllerDeps::new(
             config,
             Box::new(|_kind: &str| Arc::new(FakeBackend) as Arc<dyn AsrBackend>),
-            Box::new(|_device: Option<i32>| RecorderHandle::Snapshot(Box::new(FakeRecorder))),
+            recorder_factory,
             injector,
         )
         .with_notifier(notifier)
         .with_transcript_log(test_transcript_log(name));
 
         CoreController::new(deps)
+    }
+
+    fn make_controller_with(
+        config: Arc<Mutex<Config>>,
+        injector: Arc<dyn Injector>,
+        name: &str,
+    ) -> CoreController {
+        make_controller_with_recorder_factory(
+            config,
+            injector,
+            Box::new(|_device: Option<i32>| RecorderHandle::Snapshot(Box::new(FakeRecorder))),
+            name,
+        )
+    }
+
+    /// 等这一轮的音频流就绪。
+    ///
+    /// 「录音中」是点击那一刻就承诺的（见模块文档），所以停 / 取消之前得先确认音频流
+    /// 真的起来了 —— 否则那一下会被当成"取消这次启动"。电平泵是就绪之后才起的，
+    /// 收到第一帧就说明就绪了。
+    fn wait_until_recorder_ready(controller: &CoreController) {
+        let seen = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&seen);
+        controller.subscribe_levels(move |_frame| flag.store(true, Ordering::SeqCst));
+        wait_for("音频流就绪", || seen.load(Ordering::SeqCst));
     }
 
     fn make_controller(config: Arc<Mutex<Config>>) -> (CoreController, RecordingInjector) {
@@ -1822,6 +1974,7 @@ mod tests {
 
         // 第一轮：默认配置（归还开、尾随空格开）。
         controller.try_start_recording();
+        wait_until_recorder_ready(&controller);
         controller.try_stop_recording();
         wait_for("第一轮注入", || !injector.calls.lock().is_empty());
         assert_eq!(injector.calls.lock()[0], (true, true));
@@ -1832,6 +1985,7 @@ mod tests {
 
         // 第二轮：注入前现读配置 —— 不需要任何"通知控制器重新加载"。
         controller.try_start_recording();
+        wait_until_recorder_ready(&controller);
         controller.try_stop_recording();
         wait_for("第二轮注入", || injector.calls.lock().len() >= 2);
         assert_eq!(injector.calls.lock()[1], (false, false));
@@ -1852,6 +2006,7 @@ mod tests {
         wait_for("引擎就绪", || controller.state_snapshot().state == AppStates::IDLE);
 
         controller.try_start_recording();
+        wait_until_recorder_ready(&controller);
         controller.try_stop_recording();
         wait_for("识别结果留档落盘", || {
             std::fs::read_to_string(test_transcript_log("privacy"))
@@ -1886,6 +2041,233 @@ mod tests {
 
         controller.try_start_recording();
         assert_eq!(controller.state_snapshot().state, AppStates::RECORDING);
+        wait_until_recorder_ready(&controller);
         wait_for("到点自动停止", || controller.state_snapshot().state != AppStates::RECORDING);
+    }
+
+    // ------------------------------------------------------------ 启动时序
+
+    /// 启动闸门：慢启动录音器的 `start()` 一直等到它打开。
+    #[derive(Default)]
+    struct StartGate {
+        open: Mutex<bool>,
+        cv: Condvar,
+    }
+
+    impl StartGate {
+        fn wait(&self) {
+            let mut open = self.open.lock();
+            while !*open {
+                self.cv.wait(&mut open);
+            }
+        }
+
+        fn open(&self) {
+            *self.open.lock() = true;
+            self.cv.notify_all();
+        }
+    }
+
+    /// 慢启动录音器：`start()` 卡在闸门上，直到测试放行。
+    ///
+    /// 闸门关着的时候音频流必然没就绪 —— 那正是"点击那一刻就该进录音态"要锁的一段。
+    struct GatedRecorder {
+        gate: Arc<StartGate>,
+        returned: Arc<AtomicBool>,
+        stopped: Arc<AtomicBool>,
+    }
+
+    impl LevelSource for GatedRecorder {
+        fn levels(&self) -> Vec<f64> {
+            vec![0.1]
+        }
+
+        fn noise_floor(&self) -> Option<f64> {
+            Some(0.001)
+        }
+
+        fn elapsed(&self) -> f64 {
+            0.0
+        }
+    }
+
+    impl Recorder for GatedRecorder {
+        fn start(&mut self) -> Result<(), String> {
+            self.gate.wait();
+            self.returned.store(true, Ordering::SeqCst);
+            Ok(())
+        }
+
+        fn stop(&mut self) -> RecorderStopResult {
+            self.stopped.store(true, Ordering::SeqCst);
+            RecorderStopResult { samples: vec![1; 1600], sample_rate: 16000 }
+        }
+
+        fn snapshot(&self) -> Vec<i16> {
+            vec![1; 1600]
+        }
+
+        fn native_rate(&self) -> u32 {
+            16000
+        }
+    }
+
+    /// 起不来的录音器：`start()` 直接失败。
+    struct FailingRecorder;
+
+    impl LevelSource for FailingRecorder {
+        fn levels(&self) -> Vec<f64> {
+            Vec::new()
+        }
+
+        fn noise_floor(&self) -> Option<f64> {
+            None
+        }
+
+        fn elapsed(&self) -> f64 {
+            0.0
+        }
+    }
+
+    impl Recorder for FailingRecorder {
+        fn start(&mut self) -> Result<(), String> {
+            Err("设备被占用".to_string())
+        }
+
+        fn stop(&mut self) -> RecorderStopResult {
+            RecorderStopResult { samples: Vec::new(), sample_rate: 16000 }
+        }
+
+        fn snapshot(&self) -> Vec<i16> {
+            Vec::new()
+        }
+
+        fn native_rate(&self) -> u32 {
+            16000
+        }
+    }
+
+    /// 装配一个用慢启动录音器的控制器，闸门与标志交给调用方。
+    fn gated_controller(
+        name: &str,
+    ) -> (CoreController, RecordingInjector, Arc<StartGate>, Arc<AtomicBool>, Arc<AtomicBool>) {
+        let gate = Arc::new(StartGate::default());
+        let returned = Arc::new(AtomicBool::new(false));
+        let stopped = Arc::new(AtomicBool::new(false));
+
+        let factory: RecorderFactory = {
+            let gate = Arc::clone(&gate);
+            let returned = Arc::clone(&returned);
+            let stopped = Arc::clone(&stopped);
+            Box::new(move |_device: Option<i32>| {
+                RecorderHandle::Snapshot(Box::new(GatedRecorder {
+                    gate: Arc::clone(&gate),
+                    returned: Arc::clone(&returned),
+                    stopped: Arc::clone(&stopped),
+                }))
+            })
+        };
+
+        let injector = RecordingInjector::default();
+        let controller = make_controller_with_recorder_factory(
+            Arc::new(Mutex::new(Config::defaults())),
+            Arc::new(injector.clone()),
+            factory,
+            name,
+        );
+
+        (controller, injector, gate, returned, stopped)
+    }
+
+    /// 点击那一刻就进录音态 —— 音频流还没 play 起来，界面也不该等它。
+    ///
+    /// 锁的是实测缺陷：重启后第一次点击，录音已经在路上了，覆盖层却要等一段才切到录音态。
+    /// 断言不靠计时：看的是「推到录音态那一刻，音频流就绪了没有」。
+    #[test]
+    fn 点击那一刻就进录音态_不等音频流就绪() {
+        let (controller, _injector, gate, returned, stopped) = gated_controller("start-latency");
+        controller.start();
+        wait_for("引擎就绪", || controller.state_snapshot().state == AppStates::IDLE);
+
+        // 看门狗：闸门最终一定会开。实现若退化成"同步等音频流"，这条用例会卡死；
+        // 有了看门狗，它只是断言失败。
+        let (done, done_rx) = mpsc::channel::<()>();
+        let watchdog = {
+            let gate = Arc::clone(&gate);
+            thread::spawn(move || {
+                if done_rx.recv_timeout(Duration::from_secs(5)).is_err() {
+                    gate.open();
+                }
+            })
+        };
+
+        let ready_when_pushed = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&ready_when_pushed);
+        let returned_flag = Arc::clone(&returned);
+        controller.subscribe_state(move |state| {
+            if state.state == AppStates::RECORDING {
+                sink.lock().push(returned_flag.load(Ordering::SeqCst));
+            }
+        });
+
+        controller.try_start_recording();
+
+        assert_eq!(
+            ready_when_pushed.lock().as_slice(),
+            [false],
+            "进录音态时音频流必须还没就绪 —— 界面等的就是这一段"
+        );
+
+        gate.open();
+        let _ = done.send(());
+        let _ = watchdog.join();
+
+        controller.try_cancel_recording();
+        wait_for("录音器已收尾", || stopped.load(Ordering::SeqCst));
+    }
+
+    /// 音频流起不来：从录音态退回，并明确报错（不静默回落）。
+    #[test]
+    fn 音频流起不来时从录音态退回并报错() {
+        let _ = std::fs::remove_file(test_notify_log("start-failed"));
+
+        let controller = make_controller_with_recorder_factory(
+            Arc::new(Mutex::new(Config::defaults())),
+            Arc::new(RecordingInjector::default()),
+            Box::new(|_device: Option<i32>| RecorderHandle::Snapshot(Box::new(FailingRecorder))),
+            "start-failed",
+        );
+        controller.start();
+        wait_for("引擎就绪", || controller.state_snapshot().state == AppStates::IDLE);
+
+        controller.try_start_recording();
+        wait_for("启动失败后退回待机", || controller.state_snapshot().state == AppStates::IDLE);
+
+        let notify = std::fs::read_to_string(test_notify_log("start-failed")).unwrap_or_default();
+        assert!(notify.contains(kinds::RECORDING_FAILED), "启动失败必须明确报错: {notify}");
+    }
+
+    /// 音频流还没就绪时点「取消」：这次启动当场作废，不识别、不注入。
+    #[test]
+    fn 音频流未就绪时取消_不识别不注入() {
+        let _ = std::fs::remove_file(test_transcript_log("cancel-before-ready"));
+
+        let (controller, injector, gate, _returned, stopped) = gated_controller("cancel-before-ready");
+        controller.start();
+        wait_for("引擎就绪", || controller.state_snapshot().state == AppStates::IDLE);
+
+        controller.try_start_recording();
+        let result = controller.try_cancel_recording();
+
+        assert!(result.ok, "未就绪时取消要算取消成功,不是「没在录音」");
+        assert_eq!(controller.state_snapshot().state, AppStates::IDLE, "取消后立刻回到待机");
+
+        // 放行：启动线程醒来时这一轮已经作废，必须自己把流还回去。
+        gate.open();
+        wait_for("作废的一轮把流还回去", || stopped.load(Ordering::SeqCst));
+
+        assert!(injector.calls.lock().is_empty(), "取消的一轮不许注入");
+        let body = std::fs::read_to_string(test_transcript_log("cancel-before-ready")).unwrap_or_default();
+        assert!(body.is_empty(), "取消的一轮不许识别: {body}");
     }
 }

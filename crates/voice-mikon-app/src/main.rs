@@ -59,7 +59,7 @@ use voice_mikon_core::Config;
 use voice_mikon_shell::clipboard::ClipboardService;
 use voice_mikon_shell::native::{self, LoopExit};
 use voice_mikon_shell::dpi;
-use voice_mikon_utils::{get_logger, setup_log, Paths};
+use voice_mikon_utils::{get_logger, install_panic_hook, setup_log, Paths};
 
 use crate::host::{AppHost, RunMode};
 use crate::options::AppOptions;
@@ -126,6 +126,11 @@ fn main() -> ExitCode {
     // 抢在**任何输出之前**（理由见 `try_attach_parent_console`）：std 的 stdout 是
     // 懒初始化并缓存句柄的，附加晚了就白附。管道 / 继承下来的控制台在这里直接返回。
     try_attach_parent_console();
+
+    // 紧随其后、**早于任何业务装配**：启动期（参数解析、配置加载、窗口创建）的 panic
+    // 同样要留痕。排在 `try_attach_parent_console` 之后，是为了让接管下来的默认 hook 还能
+    // 把 panic 打到父控制台；双击运行时没有控制台，写进日志的那份是唯一线索。
+    install_panic_hook();
 
     let args: Vec<String> = std::env::args().skip(1).collect();
     let options = AppOptions::parse(&args);

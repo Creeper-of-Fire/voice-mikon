@@ -10,7 +10,9 @@
 //! 项目目录内部，不写 `%APPDATA%` / `%LOCALAPPDATA%` / 注册表 / 用户主目录。
 
 pub mod log;
+pub mod panic_hook;
 pub mod paths;
 
 pub use log::{get_logger, setup as setup_log, LogLevel, Logger};
+pub use panic_hook::install_panic_hook;
 pub use paths::Paths;
